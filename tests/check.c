@@ -38,35 +38,54 @@ static int rows(const char *reply) {
     return n;
 }
 
-/* Q2 Pod's player, in a child: the jump answered with answer after a tick of sec, and pos moved
- * 100 ms later, so a wait for any change of the state would end too soon. */
-static pid_t player(const char *answer) {
+/* Q2 Pod's player, in a child: a request whose lines are want answered with answer after a tick of
+ * sec, and its state then moved to after 100 ms, so a wait for any change would end too soon. */
+static pid_t player(const char *want, const char *answer, const char *after) {
     unlink(R(ASK));
     pid_t pid = fork();
     if (pid) return pid;
-    char req[96] = "", done[128], *nl;
+    char req[1024] = "", done[128], *nl;
     for (int i = 0; i < 200 && !req[0]; ++i, nap(10)) {
         FILE *f = fopen(R(ASK), "rb");
         if (f) req[fread(req, 1, sizeof req - 1, f)] = 0, fclose(f);
     }
-    if (!(nl = strchr(req, '\n')) || strcmp(nl, "\njump 2\n")) _exit(1);
+    if (!(nl = strchr(req, '\n')) || strcmp(nl + 1, want)) _exit(1);
     snprintf(done, sizeof done, "%.*s%s", (int)(nl - req), req, answer);
-    put(STATE, "status=playing\npos=0\nsec=1\nqueue=abc\n");
+    put(STATE, "status=playing\npos=1\nsec=1\nqueue=abc\n");
     put(DONE, done);
     nap(100);
-    put(STATE, "status=playing\npos=2\nsec=1\nqueue=abc\n");
+    put(STATE, after);
     _exit(0);
+}
+static void ended(pid_t pid) {
+    int st;
+    assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && !WEXITSTATUS(st));
+}
+static const char *link_of(const char *ctx) {
+    static char link[600];
+    char at[600];
+    snprintf(at, sizeof at, "%s/%08x.jpg", R(ART),
+             fnv1a(fnv1a(fnv1a(2166136261u, "jump"), "\t"), ctx));
+    ssize_t n = readlink(at, link, sizeof link - 1);
+    link[n > 0 ? n : 0] = 0;
+    return link;
+}
+static const char *cover(const char *artist, const char *album) {
+    static char want[600];
+    snprintf(want, sizeof want, "%s/%08x.jpg", R(CACHE), album_key(artist, album));
+    return want;
 }
 
 static const char QUEUE_TEXT[] = "abc\n"
-                                 "/mnt/mmc/a.flac\tOne\tDaft Punk\tDiscovery\t\t1\t0\t0\n"
-                                 "/mnt/mmc/b.flac\tTwo\tDaft Punk\tDiscovery\t\t2\t0\t0\n"
-                                 "/mnt/mmc/c.flac\tThree\tAir\tMoon Safari\t\t1\t0\t0\n";
+                                 "/mnt/mmc/DP/a.flac\tOne\tDaft Punk\tDiscovery\t\t1\t0\t0\n"
+                                 "/mnt/mmc/DP/b.flac\tTwo\tDaft Punk\tDiscovery\t\t2\t0\t0\n"
+                                 "/mnt/mmc/Air/c.flac\tThree\tAir\tMoon Safari\t\t1\t0\t0\n";
+#define PLAYING "status=playing\npos=1\ncount=3\nqueue=abc\n"
 
 int main(void) {
     assert(mkdtemp(root));
     setenv("UPCOMING_ROOT", root, 1);
-    char d[128];
+    char d[128], ctx[40];
     snprintf(d, sizeof d, "%s/tmp", root), mkdir(d, 0755);
     snprintf(d, sizeof d, "%s/mnt", root), mkdir(d, 0755);
 
@@ -74,41 +93,51 @@ int main(void) {
     assert(album_key("Daft Punk", "Discovery") == 0xf5165c8a);
     assert(fnv1a(fnv1a(fnv1a(2166136261u, "jump"), "\t"), "abc 2") == 0x3613f69a);
 
-    /* no player word: older firmware */
-    assert(strstr(ask("1\tmenu\n"), "Update Q2 Pod") && strstr(ask("1\tmenu\n"), "\trefresh\t"));
+    /* the views, then older firmware's word */
+    const char *r = ask("1\tmenu\n");
+    assert(rows(r) == 3 && strstr(r, "list\tsongs\tSongs\t") &&
+           strstr(r, "list\tfolders\tFolders\t"));
+    assert(strstr(ask("1\tsongs\n"), "Update Q2 Pod") && strstr(ask("1\tsongs\n"), "\trefresh\t"));
 
     /* nothing playing */
     put(CAPS, "art covers player pages\n");
     put(QUEUE, "0\n");
     put(STATE, "status=stopped\npos=0\ncount=0\nqueue=0\nupnext=\n");
-    assert(strstr(ask("2\tmenu\n"), "Nothing playing"));
+    assert(strstr(ask("2\tsongs\n"), "Nothing playing"));
 
-    /* in order: the song playing, then the queue after it */
+    /* Q2 Pod without coverat: from the song playing, plain covers, no hold */
     put(QUEUE, QUEUE_TEXT);
-    put(STATE, "status=playing\npos=1\ncount=3\nqueue=abc\nshuffle=0\nupnext=\n");
-    const char *r = ask("3\tmenu\n");
-    assert(!strncmp(r, "Q2SPOT/1\n3\tok\tcovers\t\n", 22) && rows(r) == 2);
-    assert(strstr(r, "action\tjump\tTwo\tDaft Punk\tabc 1\t\n"));
-    assert(strstr(r, "action\tjump\tThree\tAir\tabc 2\t\n"));
-    /* each cover a link to Cover Flow's file for its album */
-    char link[600], at[600], want[600];
-    snprintf(at, sizeof at, "%s/%08x.jpg", R(ART),
-             fnv1a(fnv1a(fnv1a(2166136261u, "jump"), "\t"), "abc 1"));
-    ssize_t n = readlink(at, link, sizeof link - 1);
-    assert(n > 0), link[n] = 0;
-    snprintf(want, sizeof want, "%s/f5165c8a.jpg", R(CACHE));
-    assert(!strcmp(link, want));
+    put(STATE, PLAYING "shuffle=0\nupnext=\n");
+    r = ask("3\tsongs\n");
+    assert(!strncmp(r, "Q2SPOT/1\n3\tok\tcovers\t\n", 22) && rows(r) == 2 && !strstr(r, "drop"));
 
-    /* a shuffle: upnext's order, an index past the queue left out */
-    put(STATE, "status=playing\npos=1\ncount=3\nqueue=abc\nshuffle=1\nupnext=2,0,9\n");
-    r = ask("4\tmenu\n");
-    assert(rows(r) == 3);
-    assert(strstr(r, "\tTwo\t") < strstr(r, "\tThree\t") &&
-           strstr(r, "\tThree\t") < strstr(r, "\tOne\t"));
-    n = readlink(R(ART "/3613f69a.jpg"), link, sizeof link - 1); /* still row "abc 2", Air's */
-    assert(n > 0), link[n] = 0;
-    snprintf(want, sizeof want, "%s/%08x.jpg", R(CACHE), album_key("Air", "Moon Safari"));
-    assert(!strcmp(link, want));
+    /* with it: what played first, the covers on the song playing, the others with a hold */
+    put(CAPS, "art covers player pages coverat options\n");
+    r = ask("4\tsongs\n");
+    assert(!strncmp(r, "Q2SPOT/1\n4\tok\tcovers 1\t\n", 24) && rows(r) == 3);
+    snprintf(ctx, sizeof ctx, "s 1 %08x",
+             fnv1a(2166136261u, "/mnt/mmc/DP/b.flac\tTwo\tDaft Punk\tDiscovery\t\t2\t0\t0"));
+    assert(strstr(r, "action\tjump\tOne\tDaft Punk\ts 0 ") && strstr(r, "\thold\n"));
+    char want[96];
+    snprintf(want, sizeof want, "action\tjump\tTwo\tDaft Punk\t%s\t\n", ctx);
+    assert(strstr(r, want) && !strcmp(link_of(ctx), cover("Daft Punk", "Discovery")));
+
+    /* a shuffle: played's order, then upnext's, each song once, one past the queue left out */
+    put(STATE, PLAYING "shuffle=1\nupnext=0,9\nplayed=2,1\n");
+    r = ask("5\tsongs\n");
+    assert(rows(r) == 3 && strstr(r, "\tok\tcovers 1\t"));
+    assert(strstr(r, "\tThree\t") < strstr(r, "\tTwo\t") &&
+           strstr(r, "\tTwo\t") < strstr(r, "\tOne\t"));
+
+    /* Albums and Folders: a cover a group where it first plays, on the playing song's */
+    put(STATE, PLAYING "shuffle=0\nupnext=\n");
+    r = ask("6\talbums\n");
+    snprintf(ctx, sizeof ctx, "a %08x", album_key("Air", "Moon Safari"));
+    assert(rows(r) == 2 && strstr(r, "\tok\tcovers 0\t") &&
+           strstr(r, "jump\tDiscovery\tDaft Punk\ta "));
+    assert(strstr(r, ctx) && !strcmp(link_of(ctx), cover("Air", "Moon Safari")));
+    r = ask("7\tfolders\n");
+    assert(rows(r) == 2 && strstr(r, "jump\tDP\tDaft Punk\tf ") && strstr(r, "jump\tAir\tAir\tf "));
 
     /* past a page: the cursor, and the next page from it */
     static char big[1 << 20];
@@ -117,30 +146,75 @@ int main(void) {
         k += sprintf(big + k, "/mnt/mmc/%d.flac\tSong %d\tA\tB\t\t1\t0\t0\n", i, i);
     put(QUEUE, big);
     put(STATE, "pos=0\nqueue=abc\nshuffle=0\nupnext=\n");
-    r = ask("5\tmenu\n");
-    assert(rows(r) == ROWS && strstr(r, "\tok\tcovers\t50\n"));
-    r = ask("6\tmenu\t100\n");
-    assert(rows(r) == 20 && strstr(r, "\tSong 100\t") && strstr(r, "\tok\tcovers\t\n"));
+    r = ask("8\tsongs\n");
+    assert(rows(r) == ROWS && strstr(r, "\tok\tcovers 0\t50\n"));
+    r = ask("9\tsongs\t100\n");
+    assert(rows(r) == 20 && strstr(r, "\tSong 100\t") && strstr(r, "\tok\tcovers 0\t\n"));
 
-    /* a stale row: refused, nothing asked */
+    /* a row the queue no longer has: refused, nothing asked */
     put(QUEUE, QUEUE_TEXT);
-    r = ask("7\tjump\tdef 2\n");
+    put(STATE, PLAYING "shuffle=0\nupnext=\n");
+    unlink(R(ASK));
+    r = ask("10\tjump\ts 2 00000000\n");
     assert(strstr(r, "\tok\tThe queue has changed\t") && access(R(ASK), F_OK));
 
-    /* a press: the request, the player's answer, then its pos; and a refusal's reason, the toast */
-    put(STATE, "status=playing\npos=0\nqueue=abc\n");
-    pid_t pid = player(" ok\n");
-    int st;
-    r = ask("8\tjump\tabc 2\n");
+    /* Centre on an album: its first song, the answer waited for until it plays */
+    pid_t pid = player("jump 1\n", " ok\n", PLAYING);
+    r = ask("11\tjump\ta f5165c8a\n"); /* Discovery, the playing one's: that song */
+    ended(pid);
+    pid = player("jump 2\n", " ok\n", "status=playing\npos=2\nqueue=abc\n");
+    char line[64];
+    snprintf(line, sizeof line, "12\tjump\ta %08x\n", album_key("Air", "Moon Safari"));
+    r = ask(line);
     char *now = slurp(R(STATE)); /* before the child ends: the answer waited for pos */
     assert(strstr(now, "pos=2\n")), free(now);
-    assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && !WEXITSTATUS(st));
-    assert(!strncmp(r, "Q2SPOT/1\n8\tok\t\t\n", 16)); /* no toast */
-    put(STATE, "status=playing\npos=0\nqueue=abc\n");
-    pid = player(" error 1: No song\n");
-    r = ask("9\tjump\tabc 2\n");
-    assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && !WEXITSTATUS(st));
-    assert(strstr(r, "\tok\tNo song\t"));
+    ended(pid);
+    assert(!strncmp(r, "Q2SPOT/1\n12\tok\t\t\n", 17)); /* no toast */
+
+    /* a held album: every song of it but the playing one, from the end; a refusal's reason toasts
+     */
+    put(STATE, "status=playing\npos=2\nqueue=abc\nshuffle=0\nupnext=\n");
+    pid = player("remove 1\nremove 0\n", " ok\n", "status=playing\npos=0\nqueue=def\n");
+    r = ask("13\tdrop\ta f5165c8a\n");
+    now = slurp(R(STATE));
+    assert(strstr(now, "queue=def\n")), free(now);
+    ended(pid);
+    assert(!strncmp(r, "Q2SPOT/1\n13\tok\t\t\n", 17));
+    put(STATE, PLAYING "shuffle=0\nupnext=\n");
+    pid = player("remove 2\n", " error 1: Not a local queue\n", PLAYING);
+    snprintf(line, sizeof line, "14\tdrop\ts 2 %08x\n",
+             fnv1a(2166136261u, "/mnt/mmc/Air/c.flac\tThree\tAir\tMoon Safari\t\t1\t0\t0"));
+    r = ask(line);
+    ended(pid);
+    assert(strstr(r, "\tok\tNot a local queue\t"));
+
+    /* a hold's options: only what applies, the one that takes away last; none to play next what
+     * is next already */
+    snprintf(line, sizeof line, "15\thold\ts 0 %08x\n",
+             fnv1a(2166136261u, "/mnt/mmc/DP/a.flac\tOne\tDaft Punk\tDiscovery\t\t1\t0\t0"));
+    r = ask(line);
+    assert(strstr(r, "\tok\toptions\t") && rows(r) == 2);
+    assert(strstr(r, "action\tnext\tPlay Next\t\ts 0 ") <
+           strstr(r, "action\tdrop\tRemove from Queue\t"));
+    snprintf(line, sizeof line, "16\thold\ts 2 %08x\n",
+             fnv1a(2166136261u, "/mnt/mmc/Air/c.flac\tThree\tAir\tMoon Safari\t\t1\t0\t0"));
+    r = ask(line);
+    assert(rows(r) == 1 && strstr(r, "Remove from Queue") && !strstr(r, "Play Next"));
+
+    /* Play Next on an album: its songs but the playing one, last first, so they play in order */
+    put(STATE, "status=playing\npos=2\nqueue=abc\nshuffle=0\nupnext=\n");
+    pid = player("playnext 1\nplaynext 0\n", " ok\n",
+                 "status=playing\npos=2\nqueue=abc\nupnext=0,1\n");
+    r = ask("17\tnext\ta f5165c8a\n");
+    now = slurp(R(STATE));
+    assert(strstr(now, "upnext=0,1\n")), free(now);
+    ended(pid);
+    /* and a song to play next is no longer one that played */
+    put(STATE, PLAYING "shuffle=0\nupnext=0,2\n");
+    r = ask("18\tsongs\n");
+    assert(rows(r) == 3 && strstr(r, "\tok\tcovers 0\t"));
+    assert(strstr(r, "\tTwo\t") < strstr(r, "\tOne\t") &&
+           strstr(r, "\tOne\t") < strstr(r, "\tThree\t"));
 
     char cmd[128];
     snprintf(cmd, sizeof cmd, "rm -rf %s", root);
