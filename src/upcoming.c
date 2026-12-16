@@ -188,26 +188,29 @@ static void take_list(const char *s, unsigned *idx, unsigned *k, unsigned n, con
 }
 
 /* The play order round the song playing, as queue indices into idx, each once: what played before
- * it and isn't to play again (Q2 Pod's played under a shuffle, else the queue's own before it, the
- * last PLAYED), the song, its place in *now, then upnext's, or the queue's own after it. Q2 Pod
- * without the word coverat opens covers on their first row, so there the order starts at the song.
- * ponytail: Q2 Pod tells at most SHUFFLED of a shuffle's order either way. */
+ * it and isn't to play again, the song, its place in *now, then what plays after it. After is Q2
+ * Pod's upnext, or with none the queue's own from the song on. Before is its played, or with none,
+ * and the queue's own order after, the queue's own before the song, the last PLAYED: a list
+ * started part-way. Q2 Pod without the word coverat opens covers on their first row, so there the
+ * order starts at the song. ponytail: Q2 Pod tells at most SHUFFLED of a shuffle's order either
+ * way, and one song after under Now Playing's Shuffle button, which draws its next as it goes. */
 static unsigned order(const char *state, unsigned n, unsigned *idx, unsigned *now) {
     static unsigned after[COVERS];
     char v[1024], sh[8];
     unsigned pos = (unsigned)atoi(value(state, "pos", v, sizeof v)), a = 0, k = 0;
     if (!*v || pos >= n) return 0;
     int shuffled = atoi(value(state, "shuffle", sh, sizeof sh)) != 0;
+    int own = !*value(state, "upnext", v, sizeof v);
     take(after, &a, pos, n);
-    if (*value(state, "upnext", v, sizeof v))
+    if (!own)
         take_list(v, after, &a, n, &pos, 1);
     else
         for (unsigned i = pos + 1, last = shuffled ? SHUFFLED + 1 : COVERS; i < n && a < last; ++i)
             take(after, &a, i, n);
     if (!has_cap("coverat")) {
-    } else if (shuffled)
-        take_list(value(state, "played", v, sizeof v), idx, &k, n, after, a);
-    else
+    } else if (*value(state, "played", v, sizeof v))
+        take_list(v, idx, &k, n, after, a);
+    else if (own)
         for (unsigned i = pos > PLAYED ? pos - PLAYED : 0; i < pos; ++i)
             if (!in(after, a, i)) take(idx, &k, i, n);
     *now = k;
@@ -383,11 +386,20 @@ static void act(rep_t *r, const char *op, const char *ctx) {
         snprintf(lines, sizeof lines, "jump %u\n", x);
         snprintf(v, sizeof v, "%u", x);
         if (ask_player(r, lines)) wait_state("pos", v, 1);
-    } else if (!strcmp(op, "hold")) { /* only what applies, the one that takes away last */
-        if (view != 's' || w.at + 1 >= k || w.first[w.at + 1] != x)
-            row(r, "action", "next", "Play Next", "", ctx, "");
-        row(r, "action", "drop", "Remove from Queue", "", ctx, "");
-        say(r, "options");
+    } else if (!strcmp(op, "hold")) {
+        /* only what applies, the one that takes away last; a group's say how many songs */
+        char t[48];
+        unsigned m = 0;
+        for (unsigned i = 0; i < w.q.n; ++i)
+            m += i != w.pos && (view == 's' ? i == x : group(&w.q, i, view) == key);
+        if (view != 's' || w.at + 1 >= k || w.first[w.at + 1] != x) {
+            snprintf(t, sizeof t, "Play %u Songs Next", m);
+            row(r, "action", "next", m > 1 ? t : "Play Next", "", ctx, "");
+        }
+        snprintf(t, sizeof t, "Remove %u Songs", m);
+        row(r, "action", "drop", m > 1 ? t : "Remove from Queue", "", ctx, "");
+        say(r, m ? "options" : "It's playing");
+        if (!m) r->n = r->count = 0;
     } else {
         int drop = op[0] == 'd';
         unsigned did = 0, n = 0, ok = 1;

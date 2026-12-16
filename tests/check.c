@@ -216,6 +216,23 @@ int main(void) {
     assert(strstr(r, "\tTwo\t") < strstr(r, "\tOne\t") &&
            strstr(r, "\tOne\t") < strstr(r, "\tThree\t"));
 
+    /* Now Playing's Shuffle button: no shuffle said, one song next and what it counted before; and
+     * with nothing counted yet, nothing before, not the queue's own */
+    put(STATE, PLAYING "shuffle=0\nupnext=0\nplayed=2\n");
+    r = ask("19\tsongs\n");
+    assert(rows(r) == 3 && strstr(r, "\tok\tcovers 1\t") &&
+           strstr(r, "\tThree\t") < strstr(r, "\tTwo\t"));
+    put(STATE, "status=playing\npos=2\nqueue=abc\nshuffle=0\nupnext=0\nplayed=\n");
+    r = ask("20\tsongs\n");
+    assert(rows(r) == 2 && strstr(r, "\tok\tcovers 0\t") && !strstr(r, "\tTwo\t"));
+
+    /* a group's menu says how many songs; the playing song's alone has nothing to offer */
+    r = ask("21\thold\ta f5165c8a\n");
+    assert(strstr(r, "\tPlay 2 Songs Next\t") && strstr(r, "\tRemove 2 Songs\t"));
+    snprintf(line, sizeof line, "22\thold\ta %08x\n", album_key("Air", "Moon Safari"));
+    r = ask(line);
+    assert(rows(r) == 0 && strstr(r, "\tok\tIt's playing\t"));
+
     char cmd[128];
     snprintf(cmd, sizeof cmd, "rm -rf %s", root);
     assert(!system(cmd));
