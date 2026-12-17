@@ -32,6 +32,7 @@
 #define COVERS 500  /* and the pages it fetches for covers: ten */
 #define SHUFFLED 50 /* the order Q2 Pod gives under a shuffle (its upnext) */
 #define PLAYED 50   /* and what played before (its played), as many */
+#define QUEUE_MAX 5000
 #define FILE_MAX (4 << 20)
 #define IDLE_S 300
 
@@ -144,7 +145,7 @@ static void say(rep_t *r, const char *msg) { snprintf(r->msg, sizeof r->msg, "%s
 /* The queue's records, split in place: rec[i] is record i's line, its fields tab-separated. */
 typedef struct {
     char *text;
-    char *rec[5000];
+    char *rec[QUEUE_MAX];
     unsigned n, hash;
 } queue_t;
 
@@ -153,7 +154,7 @@ static int queue_read(queue_t *q) {
     if (!(q->text = slurp(R(QUEUE)))) return 0;
     char *l = q->text, *e;
     q->hash = (unsigned)strtoul(l, &e, 16);
-    for (l = strchr(l, '\n'); l && *++l && q->n < 5000; l = strchr(l, '\n')) {
+    for (l = strchr(l, '\n'); l && *++l && q->n < QUEUE_MAX; l = strchr(l, '\n')) {
         if (!strncmp(l, "more\t", 5)) break;
         q->rec[q->n++] = l;
     }
@@ -219,18 +220,19 @@ static unsigned order(const char *state, unsigned n, unsigned *idx, unsigned *no
 }
 
 /* Record i's album as Cover Flow tells albums apart (q2-pod's album_cmp): the name and the album
- * artist, with none the folder, hashed, ASCII case aside; 0 with no album, all of those one.
+ * artist, else the folder. Only tags ignore ASCII case. All songs with no album share key 0.
  * ponytail: an album artist-less album's disc folders count apart, where Cover Flow joins them. */
 static unsigned album_of(const queue_t *q, unsigned i) {
     char album[1024], by[1024];
     if (!*field(q, i, 3, album, sizeof album)) return 0;
-    if (!*field(q, i, 4, by, sizeof by)) {
+    if (*field(q, i, 4, by, sizeof by)) {
+        for (char *s = by; *s; ++s) *s += *s >= 'A' && *s <= 'Z' ? 32 : 0;
+    } else {
         field(q, i, 0, by, sizeof by);
         char *e = strrchr(by, '/');
         if (e) *e = 0;
     }
     for (char *s = album; *s; ++s) *s += *s >= 'A' && *s <= 'Z' ? 32 : 0;
-    for (char *s = by; *s; ++s) *s += *s >= 'A' && *s <= 'Z' ? 32 : 0;
     unsigned h = album_key(by, album);
     return h | !h;
 }
@@ -287,10 +289,17 @@ static int cached(unsigned key) {
     snprintf(p, sizeof p, "%s/%08x.jpg", R(CACHE), key);
     return !stat(p, &st) && st.st_size > 0;
 }
+
+/* The first n records searched for this page. Clear a record's album key on a miss so later
+ * rows can skip it without parsing the tags or checking the file again. */
+typedef struct {
+    unsigned album[QUEUE_MAX], n;
+} search_t;
+
 /* Record i's cover's key. Cover Flow names an album's one file by the artist of its first song, so:
  * the album artist's, the song's artist's, then each artist's of the album's songs in the queue,
  * the first with a picture; with none, the song's own. */
-static unsigned cover_key(const queue_t *q, unsigned i) {
+static unsigned cover_key(const queue_t *q, unsigned i, search_t *search) {
     char artist[1024], album[1024], other[1024];
     field(q, i, 3, album, sizeof album);
     unsigned own = album_key(field(q, i, 2, artist, sizeof artist), album), last = own, key;
@@ -299,10 +308,12 @@ static unsigned cover_key(const queue_t *q, unsigned i) {
         return key;
     if (cached(own)) return own;
     for (unsigned j = 0, id = album_of(q, i); j < q->n; ++j) {
-        if (strcasecmp(field(q, j, 3, other, sizeof other), album) || album_of(q, j) != id)
+        if (j == search->n) search->album[search->n++] = album_of(q, j);
+        if (search->album[j] != id || strcasecmp(field(q, j, 3, other, sizeof other), album))
             continue;
         key = album_key(field(q, j, 2, artist, sizeof artist), other);
         if (key != last && cached(key)) return key;
+        search->album[j] = 0;
         last = key;
     }
     return own;
@@ -331,6 +342,8 @@ static void page_menu(rep_t *r) {
  * then; a held Play/Pause asks what it can do, where Q2 Pod shows that as a menu (options). */
 static void page_covers(rep_t *r, char view, const char *cursor) {
     static view_t w;
+    static search_t search;
+    search.n = 0;
     unsigned k = view_read(&w, view), i = (unsigned)atoi(cursor);
     int at = has_cap("coverat"), menu = at && has_cap("options");
     if (!k) {
@@ -361,7 +374,7 @@ static void page_covers(rep_t *r, char view, const char *cursor) {
         if (!row(r, "action", "jump", t, artist, ctx,
                  menu && !(view == 's' && x == w.pos) ? "hold" : ""))
             break;
-        art_link("jump", ctx, cover_key(&w.q, x));
+        art_link("jump", ctx, cover_key(&w.q, x, &search));
     }
     if (k) snprintf(r->msg, sizeof r->msg, at ? "covers %u" : "covers", w.at);
     if (k && i < k) snprintf(r->cursor, sizeof r->cursor, "%u", i);

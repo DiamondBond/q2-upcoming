@@ -132,7 +132,7 @@ int main(void) {
     /* Albums and Folders: a cover a group where it first plays, on the playing song's */
     put(STATE, PLAYING "shuffle=0\nupnext=\n");
     r = ask("6\talbums\n");
-    snprintf(ctx, sizeof ctx, "a %08x", album_key("/mnt/mmc/air", "moon safari"));
+    snprintf(ctx, sizeof ctx, "a %08x", album_key("/mnt/mmc/Air", "moon safari"));
     assert(rows(r) == 2 && strstr(r, "\tok\tcovers 0\t") &&
            strstr(r, "jump\tDiscovery\tDaft Punk\ta "));
     assert(strstr(r, ctx) && !strcmp(link_of(ctx), cover("Air", "Moon Safari")));
@@ -190,6 +190,16 @@ int main(void) {
     r = ask("7\talbums\n");
     assert(rows(r) == 2 && strstr(r, "\tKid\tAlex\ta ") && strstr(r, "\tKid\tOther\ta "));
 
+    /* Album tags ignore case, folder paths keep it. A guest stays in the first folder's menu. */
+    put(QUEUE, "abc\n/mnt/mmc/K/1.flac\t1\tAlex\tKid\t\t1\t0\t0\n"
+               "/mnt/mmc/K/2.flac\t2\tAlex & Jelly\tKID\t\t2\t0\t0\n"
+               "/mnt/mmc/k/3.flac\t3\tOther\tKid\t\t1\t0\t0\n");
+    put(STATE, "pos=2\nqueue=abc\nshuffle=0\nupnext=\n");
+    assert(rows(ask("7\talbums\n")) == 2);
+    snprintf(ctx, sizeof ctx, "7\thold\ta %08x\n", album_key("/mnt/mmc/K", "kid"));
+    r = ask(ctx);
+    assert(strstr(r, "\tPlay 2 Songs Next\t") && strstr(r, "\tRemove 2 Songs\t"));
+
     /* past a page: the cursor, and the next page from it */
     static char big[1 << 20];
     int k = sprintf(big, "abc\n");
@@ -211,11 +221,11 @@ int main(void) {
 
     /* Centre on an album: its first song, the answer waited for until it plays */
     pid_t pid = player("jump 1\n", " ok\n", PLAYING);
-    r = ask("11\tjump\ta 442286b6\n"); /* Discovery, the playing one's: that song */
+    r = ask("11\tjump\ta 02ad93f6\n"); /* Discovery, the playing one's: that song */
     ended(pid);
     pid = player("jump 2\n", " ok\n", "status=playing\npos=2\nqueue=abc\n");
     char line[64];
-    snprintf(line, sizeof line, "12\tjump\ta %08x\n", album_key("/mnt/mmc/air", "moon safari"));
+    snprintf(line, sizeof line, "12\tjump\ta %08x\n", album_key("/mnt/mmc/Air", "moon safari"));
     r = ask(line);
     char *now = slurp(R(STATE)); /* before the child ends: the answer waited for pos */
     assert(strstr(now, "pos=2\n")), free(now);
@@ -226,7 +236,7 @@ int main(void) {
      */
     put(STATE, "status=playing\npos=2\nqueue=abc\nshuffle=0\nupnext=\n");
     pid = player("remove 1\nremove 0\n", " ok\n", "status=playing\npos=0\nqueue=def\n");
-    r = ask("13\tdrop\ta 442286b6\n");
+    r = ask("13\tdrop\ta 02ad93f6\n");
     now = slurp(R(STATE));
     assert(strstr(now, "queue=def\n")), free(now);
     ended(pid);
@@ -256,7 +266,7 @@ int main(void) {
     put(STATE, "status=playing\npos=2\nqueue=abc\nshuffle=0\nupnext=\n");
     pid = player("playnext 1\nplaynext 0\n", " ok\n",
                  "status=playing\npos=2\nqueue=abc\nupnext=0,1\n");
-    r = ask("17\tnext\ta 442286b6\n");
+    r = ask("17\tnext\ta 02ad93f6\n");
     now = slurp(R(STATE));
     assert(strstr(now, "upnext=0,1\n")), free(now);
     ended(pid);
@@ -278,9 +288,9 @@ int main(void) {
     assert(rows(r) == 2 && strstr(r, "\tok\tcovers 0\t") && !strstr(r, "\tTwo\t"));
 
     /* a group's menu says how many songs; the playing song's alone has nothing to offer */
-    r = ask("21\thold\ta 442286b6\n");
+    r = ask("21\thold\ta 02ad93f6\n");
     assert(strstr(r, "\tPlay 2 Songs Next\t") && strstr(r, "\tRemove 2 Songs\t"));
-    snprintf(line, sizeof line, "22\thold\ta %08x\n", album_key("/mnt/mmc/air", "moon safari"));
+    snprintf(line, sizeof line, "22\thold\ta %08x\n", album_key("/mnt/mmc/Air", "moon safari"));
     r = ask(line);
     assert(rows(r) == 0 && strstr(r, "\tok\tIt's playing\t"));
 
