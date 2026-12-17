@@ -132,12 +132,63 @@ int main(void) {
     /* Albums and Folders: a cover a group where it first plays, on the playing song's */
     put(STATE, PLAYING "shuffle=0\nupnext=\n");
     r = ask("6\talbums\n");
-    snprintf(ctx, sizeof ctx, "a %08x", album_key("Air", "Moon Safari"));
+    snprintf(ctx, sizeof ctx, "a %08x", album_key("/mnt/mmc/air", "moon safari"));
     assert(rows(r) == 2 && strstr(r, "\tok\tcovers 0\t") &&
            strstr(r, "jump\tDiscovery\tDaft Punk\ta "));
     assert(strstr(r, ctx) && !strcmp(link_of(ctx), cover("Air", "Moon Safari")));
     r = ask("7\tfolders\n");
     assert(rows(r) == 2 && strstr(r, "jump\tDP\tDaft Punk\tf ") && strstr(r, "jump\tAir\tAir\tf "));
+
+    /* a cover filed under another artist: the album artist's, the song's, then those of its album
+     * in the queue, by album artist or else folder; an empty file is none; Albums has it once */
+    snprintf(d, sizeof d, "%s/mnt/mmc", root), mkdir(d, 0755);
+    snprintf(d, sizeof d, "%s", R(CACHE)), mkdir(d, 0755);
+    static const struct {
+        const char *artist, *album, *text;
+    } files[] = { { "Ann", "Comp", "x" }, { "Bob", "Comp", "" }, { "Eve", "Solo", "x" },
+                  { "Gus", "Mix", "x" } };
+    for (unsigned i = 0; i < sizeof files / sizeof *files; ++i) {
+        FILE *f = fopen(cover(files[i].artist, files[i].album), "wb");
+        assert(f && fputs(files[i].text, f) >= 0 && !fclose(f));
+    }
+    static const struct {
+        const char *rec, *artist, *album;
+    } songs[] = { { "/mnt/mmc/C/1.flac\t1\tBob\tComp\tVarious\t1\t0\t0", "Ann", "Comp" },
+                  { "/mnt/mmc/C/2.flac\t2\tAnn\tComp\tvarious\t2\t0\t0", "Ann", "Comp" },
+                  { "/mnt/mmc/S/1.flac\t3\tEve feat. Al\tSolo\tEve\t1\t0\t0", "Eve", "Solo" },
+                  { "/mnt/mmc/M/1.flac\t4\tHal\tMix\t\t1\t0\t0", "Gus", "Mix" },
+                  { "/mnt/mmc/M/2.flac\t5\tGus\tMix\t\t2\t0\t0", "Gus", "Mix" },
+                  { "/mnt/mmc/N/1.flac\t6\tHal\tMix\t\t1\t0\t0", "Hal", "Mix" },
+                  { "/mnt/mmc/C/3.flac\t7\tCat\tComp\tVarious\t3\t0\t0", "Ann", "Comp" },
+                  { "/mnt/mmc/U/1.flac\t8\t\t\t\t0\t0\t0", "", "" } };
+    char text[1024] = "abc\n";
+    for (unsigned i = 0; i < 8; ++i) strcat(strcat(text, songs[i].rec), "\n");
+    put(QUEUE, text);
+    put(STATE, "pos=0\nqueue=abc\nshuffle=0\nupnext=\n");
+    assert(rows(ask("7\tsongs\n")) == 8);
+    for (unsigned i = 0; i < 8; ++i) {
+        snprintf(ctx, sizeof ctx, "s %u %08x", i, fnv1a(2166136261u, songs[i].rec));
+        assert(!strcmp(link_of(ctx), cover(songs[i].artist, songs[i].album)));
+    }
+    put(QUEUE, "abc\n/mnt/mmc/C/1.flac\t1\tBob\tComp\tVarious\t1\t0\t0\n"
+               "/mnt/mmc/C/3.flac\t7\tAnn\tComp\tVarious\t3\t0\t0\n");
+    r = ask("7\talbums\n");
+    snprintf(ctx, sizeof ctx, "a %08x", album_key("various", "comp"));
+    assert(rows(r) == 1 && strstr(r, "\tComp\tVarious\t") && strstr(r, ctx) &&
+           !strcmp(link_of(ctx), cover("Ann", "Comp")));
+
+    /* guests on an album are the album's, by its album artist or, with none, its folder; an
+     * album of the same name elsewhere is another */
+    put(QUEUE, "abc\n/mnt/mmc/K/1.flac\t1\tAlex & Jelly\tKid\tAlex\t1\t0\t0\n"
+               "/mnt/mmc/K/2.flac\t2\tAlex\tKid\tAlex\t2\t0\t0\n");
+    r = ask("7\talbums\n");
+    assert(rows(r) == 1 && strstr(r, "\tKid\tAlex\ta "));
+    put(QUEUE, "abc\n/mnt/mmc/K/1.flac\t1\tAlex\tKid\t\t1\t0\t0\n"
+               "/mnt/mmc/K/2.flac\t2\tAlex & Jelly\tKid\t\t1\t0\t0\n"
+               "/mnt/mmc/K/3.flac\t3\tAlex & Rose\tKid\t\t3\t0\t0\n"
+               "/mnt/mmc/X/1.flac\t4\tOther\tKid\t\t1\t0\t0\n");
+    r = ask("7\talbums\n");
+    assert(rows(r) == 2 && strstr(r, "\tKid\tAlex\ta ") && strstr(r, "\tKid\tOther\ta "));
 
     /* past a page: the cursor, and the next page from it */
     static char big[1 << 20];
@@ -160,11 +211,11 @@ int main(void) {
 
     /* Centre on an album: its first song, the answer waited for until it plays */
     pid_t pid = player("jump 1\n", " ok\n", PLAYING);
-    r = ask("11\tjump\ta f5165c8a\n"); /* Discovery, the playing one's: that song */
+    r = ask("11\tjump\ta 442286b6\n"); /* Discovery, the playing one's: that song */
     ended(pid);
     pid = player("jump 2\n", " ok\n", "status=playing\npos=2\nqueue=abc\n");
     char line[64];
-    snprintf(line, sizeof line, "12\tjump\ta %08x\n", album_key("Air", "Moon Safari"));
+    snprintf(line, sizeof line, "12\tjump\ta %08x\n", album_key("/mnt/mmc/air", "moon safari"));
     r = ask(line);
     char *now = slurp(R(STATE)); /* before the child ends: the answer waited for pos */
     assert(strstr(now, "pos=2\n")), free(now);
@@ -175,7 +226,7 @@ int main(void) {
      */
     put(STATE, "status=playing\npos=2\nqueue=abc\nshuffle=0\nupnext=\n");
     pid = player("remove 1\nremove 0\n", " ok\n", "status=playing\npos=0\nqueue=def\n");
-    r = ask("13\tdrop\ta f5165c8a\n");
+    r = ask("13\tdrop\ta 442286b6\n");
     now = slurp(R(STATE));
     assert(strstr(now, "queue=def\n")), free(now);
     ended(pid);
@@ -205,7 +256,7 @@ int main(void) {
     put(STATE, "status=playing\npos=2\nqueue=abc\nshuffle=0\nupnext=\n");
     pid = player("playnext 1\nplaynext 0\n", " ok\n",
                  "status=playing\npos=2\nqueue=abc\nupnext=0,1\n");
-    r = ask("17\tnext\ta f5165c8a\n");
+    r = ask("17\tnext\ta 442286b6\n");
     now = slurp(R(STATE));
     assert(strstr(now, "upnext=0,1\n")), free(now);
     ended(pid);
@@ -227,9 +278,9 @@ int main(void) {
     assert(rows(r) == 2 && strstr(r, "\tok\tcovers 0\t") && !strstr(r, "\tTwo\t"));
 
     /* a group's menu says how many songs; the playing song's alone has nothing to offer */
-    r = ask("21\thold\ta f5165c8a\n");
+    r = ask("21\thold\ta 442286b6\n");
     assert(strstr(r, "\tPlay 2 Songs Next\t") && strstr(r, "\tRemove 2 Songs\t"));
-    snprintf(line, sizeof line, "22\thold\ta %08x\n", album_key("Air", "Moon Safari"));
+    snprintf(line, sizeof line, "22\thold\ta %08x\n", album_key("/mnt/mmc/air", "moon safari"));
     r = ask(line);
     assert(rows(r) == 0 && strstr(r, "\tok\tIt's playing\t"));
 
