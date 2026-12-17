@@ -160,7 +160,7 @@ static int queue_read(queue_t *q) {
     for (unsigned i = 0; i < q->n; ++i) *strchrnul(q->rec[i], '\n') = 0;
     return 1;
 }
-/* Field f (0 path, 1 title, 2 artist, 3 album) of record i, copied into out. */
+/* Field f (0 path, 1 title, 2 artist, 3 album, 4 album artist) of record i, copied into out. */
 static const char *field(const queue_t *q, unsigned i, int f, char *out, size_t room) {
     const char *s = q->rec[i];
     for (; f && s; --f) s = strchr(s, '\t') ? strchr(s, '\t') + 1 : 0;
@@ -218,11 +218,26 @@ static unsigned order(const char *state, unsigned n, unsigned *idx, unsigned *no
     return k;
 }
 
-/* Record i's group in a view: Albums' is Cover Flow's album key (its cover's), Folders' its
- * folder's path hashed. */
+/* Record i's album as Cover Flow tells albums apart (q2-pod's album_cmp): the name and the album
+ * artist, with none the folder, hashed, ASCII case aside; 0 with no album, all of those one.
+ * ponytail: an album artist-less album's disc folders count apart, where Cover Flow joins them. */
+static unsigned album_of(const queue_t *q, unsigned i) {
+    char album[1024], by[1024];
+    if (!*field(q, i, 3, album, sizeof album)) return 0;
+    if (!*field(q, i, 4, by, sizeof by)) {
+        field(q, i, 0, by, sizeof by);
+        char *e = strrchr(by, '/');
+        if (e) *e = 0;
+    }
+    for (char *s = album; *s; ++s) *s += *s >= 'A' && *s <= 'Z' ? 32 : 0;
+    for (char *s = by; *s; ++s) *s += *s >= 'A' && *s <= 'Z' ? 32 : 0;
+    unsigned h = album_key(by, album);
+    return h | !h;
+}
+/* Record i's group in a view: Albums' is its album, Folders' its folder's path hashed. */
 static unsigned group(const queue_t *q, unsigned i, char view) {
-    char a[1024], b[1024];
-    if (view == 'a') return album_key(field(q, i, 2, a, sizeof a), field(q, i, 3, b, sizeof b));
+    char a[1024];
+    if (view == 'a') return album_of(q, i);
     field(q, i, 0, a, sizeof a);
     char *e = strrchr(a, '/');
     if (e) *e = 0;
@@ -265,11 +280,39 @@ static void art_clear(void) {
     if (d) closedir(d);
     mkdir(R(ART), 0755);
 }
-/* The row's cover: a link, named as Q2 Pod looks for it, to the album's in Cover Flow's cache. An
- * album Cover Flow hasn't drawn yet has none there, and shows the placeholder. */
-static void art_link(const char *uri, const char *ctx, const char *artist, const char *album) {
+/* Whether Cover Flow has key's picture: an empty file is its mark for an album without. */
+static int cached(unsigned key) {
+    char p[600];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/%08x.jpg", R(CACHE), key);
+    return !stat(p, &st) && st.st_size > 0;
+}
+/* Record i's cover's key. Cover Flow names an album's one file by the artist of its first song, so:
+ * the album artist's, the song's artist's, then each artist's of the album's songs in the queue,
+ * the first with a picture; with none, the song's own. */
+static unsigned cover_key(const queue_t *q, unsigned i) {
+    char artist[1024], album[1024], other[1024];
+    field(q, i, 3, album, sizeof album);
+    unsigned own = album_key(field(q, i, 2, artist, sizeof artist), album), last = own, key;
+    if (!*album) return own;
+    if (*field(q, i, 4, artist, sizeof artist) && cached(key = album_key(artist, album)))
+        return key;
+    if (cached(own)) return own;
+    for (unsigned j = 0, id = album_of(q, i); j < q->n; ++j) {
+        if (strcasecmp(field(q, j, 3, other, sizeof other), album) || album_of(q, j) != id)
+            continue;
+        key = album_key(field(q, j, 2, artist, sizeof artist), other);
+        if (key != last && cached(key)) return key;
+        last = key;
+    }
+    return own;
+}
+
+/* The row's cover: a link, named as Q2 Pod looks for it, to key's in Cover Flow's cache. An album
+ * Cover Flow hasn't drawn yet has none there, and shows the placeholder. */
+static void art_link(const char *uri, const char *ctx, unsigned key) {
     char to[600], at[600], tmp[620];
-    snprintf(to, sizeof to, "%s/%08x.jpg", R(CACHE), album_key(artist, album));
+    snprintf(to, sizeof to, "%s/%08x.jpg", R(CACHE), key);
     snprintf(at, sizeof at, "%s/%08x.jpg", R(ART),
              fnv1a(fnv1a(fnv1a(2166136261u, uri), "\t"), ctx));
     snprintf(tmp, sizeof tmp, "%s.tmp", at);
@@ -302,7 +345,10 @@ static void page_covers(rep_t *r, char view, const char *cursor) {
         field(&w.q, x, 2, artist, sizeof artist);
         field(&w.q, x, 3, album, sizeof album);
         const char *t = title;
-        if (view == 'a') t = *album ? album : "Unknown Album";
+        if (view == 'a') {
+            t = *album ? album : "Unknown Album";
+            if (*field(&w.q, x, 4, path, sizeof path)) strcpy(artist, path); /* the album's */
+        }
         if (view == 'f') {
             char *e = strrchr(field(&w.q, x, 0, path, sizeof path), '/');
             for (*(e ? e : path) = 0, t = path; strchr(t, '/');) t = strchr(t, '/') + 1;
@@ -315,7 +361,7 @@ static void page_covers(rep_t *r, char view, const char *cursor) {
         if (!row(r, "action", "jump", t, artist, ctx,
                  menu && !(view == 's' && x == w.pos) ? "hold" : ""))
             break;
-        art_link("jump", ctx, artist, album);
+        art_link("jump", ctx, cover_key(&w.q, x));
     }
     if (k) snprintf(r->msg, sizeof r->msg, at ? "covers %u" : "covers", w.at);
     if (k && i < k) snprintf(r->cursor, sizeof r->cursor, "%u", i);
