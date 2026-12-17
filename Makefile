@@ -10,7 +10,7 @@ LDFLAGS_Q2 = -m elf32ltsmip -e __start --dynamic-linker /lib/ld-linux-mipsn8.so.
 HOST_CFLAGS = -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -D_GNU_SOURCE -fsanitize=address,undefined \
               -fno-sanitize-recover=all -DVERSION='"$(VERSION)"'
 DIST = dist/.upcoming
-FILES = q2app run
+FILES = q2app run pane.png
 
 all: dist/upcoming.zip
 
