@@ -1,33 +1,23 @@
 # Upcoming
 
-The play queue as Cover Flow, for [Q2 Pod](https://github.com/DiamondBond/q2-pod): what played, what plays and what plays next, by song, album or folder, shuffled or not.
+Browse the play queue in Cover Flow on a Shanling Q2 running [Q2 Pod](https://github.com/DiamondBond/q2-pod).
 
-A card app for the Shanling Q2. Unzip `upcoming.zip` at the card's root (it holds one folder, `.upcoming`). It then appears in **Library → Apps** as **Upcoming**. It needs Q2 Pod 2.0.0 or later, and 2.0.4 for the songs that played and the hold menu.
+Install Upcoming from the App Store or unzip `upcoming.zip` at the card’s root. Open **Library → Apps → Upcoming** to go straight to the current song. Each cover is one song. Turn the wheel left for earlier songs or right to see what plays next.
 
 ## Using it
 
-Open **Upcoming** and choose how to see the queue:
+- Press **Centre** or tap the centre cover to play that song and open **Now Playing**. The usual playback controls work there.
+- Press **Return** once to get back to the covers. Press it again to leave Upcoming.
+- Hold **Play/Pause** on another song to choose **Play Next** or **Remove from Queue**. Removing a song leaves its file on the card.
 
-- **Songs**: a cover for each song.
-- **Albums**: a cover for each album in the queue.
-- **Folders**: a cover for each folder.
+Upcoming uses the theme’s Cover Flow and its cached album pictures. An album with no cached picture shows the placeholder. With an empty queue, Upcoming waits for a song to start.
 
-The covers open on the song that plays. The songs that played before it are to its left, and the songs that play after it are to its right, in the order they play.
+Upcoming shows up to 500 covers, including up to 50 earlier songs. With a shuffle from the Library or the hold menu, Q2 Pod supplies up to 50 songs each way. With the Shuffle button on Now Playing, the player draws one song ahead.
 
-- **Centre** plays the song in front, or the first song of the album or folder. The covers stay open.
-- Hold **Play/Pause** on a cover for its menu:
-  - **Play Next** puts the song, or all the songs of the album or folder, after the song that plays. For an album or a folder the menu says how many songs.
-  - **Remove from Queue** takes them out of the queue. The files stay on the card.
-- **Return** goes back.
-
-The covers are the theme's own Cover Flow. Each cover is the album's picture from Cover Flow's files on the card, so an album that Cover Flow has not shown yet has the placeholder.
-
-With a shuffle from the Library or the hold menu, Upcoming shows up to 50 songs each way, as many as Q2 Pod tells an app. With the Shuffle button on Now Playing, Q2 Pod picks each song as it goes, so there is one song after the one that plays. With no shuffle, Upcoming shows the 50 songs before and up to 450 after.
-
-On Q2 Pod 2.0.0 to 2.0.3 the covers start at the song that plays, and there is no menu.
+Upcoming needs Q2 Pod 2.0.0 or later. Earlier songs and the hold menu need 2.0.4. Opening Now Playing from a cover needs 2.0.7. On older versions, choosing a cover plays the song and keeps the covers on screen.
 
 ## Building
 
 `make` builds `dist/upcoming.zip` with the Q2 sysroot at `~/.cache/q2/sysroot` (`make SYSROOT=...` for another place), the same as Q2 Pod's own card apps. `make check` runs the checks on this computer under ASan and UBSan.
 
-The app reads `/tmp/q2-player` and `/tmp/q2-player.queue` and asks through `/tmp/q2-upcoming.player` (`player=1` in `q2app`), and answers its page over Q2SPOT/1 with the `covers` and `options` messages. Both are in Q2 Pod's [docs/librespot.md](https://github.com/DiamondBond/q2-pod/blob/main/docs/librespot.md).
+The app reads `/tmp/q2-player` and `/tmp/q2-player.queue` and asks through `/tmp/q2-upcoming.player` (`player=1` in `q2app`), and answers its page over Q2SPOT/1 with `covers`, `options` and, when supported, `playernow`. See Q2 Pod's [docs/librespot.md](https://github.com/DiamondBond/q2-pod/blob/main/docs/librespot.md).

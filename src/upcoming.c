@@ -1,11 +1,9 @@
-/* Upcoming for the Shanling Q2, a Q2 Pod card app (README.md): the queue as Cover Flow, what
- * played, the song playing and the ones after it in the order they play, a cover a song, an album
- * or a folder. Its pages are Q2SPOT/1 levels (q2-pod's docs/librespot.md) whose replies say
- * "covers", so Q2 Pod draws them as the theme's own Cover Flow. The queue and the order come from
- * Q2 Pod's player files (q2app's player=1): /tmp/q2-player and /tmp/q2-player.queue. Each cover is
- * the album's picture from Cover Flow's own cache on the card, linked, never decoded here. Centre
- * plays a song and a held Play/Pause offers Play Next and Remove from Queue, through
- * /tmp/q2-upcoming.player. */
+/* Upcoming for the Shanling Q2, a Q2 Pod card app (README.md): the queue as Cover Flow, one
+ * cover per song in play order. The menu itself is a Q2SPOT/1 "covers" level. The queue and the
+ * order come from Q2 Pod's player files (q2app's player=1): /tmp/q2-player and
+ * /tmp/q2-player.queue. Each cover is linked from Cover Flow's cache on the card. Centre plays a
+ * song and opens Now Playing over the covers; a held Play/Pause offers Play Next and Remove from
+ * Queue. */
 #include <dirent.h>
 #include <poll.h>
 #include <signal.h>
@@ -236,40 +234,17 @@ static unsigned album_of(const queue_t *q, unsigned i) {
     unsigned h = album_key(by, album);
     return h | !h;
 }
-/* Record i's group in a view: Albums' is its album, Folders' its folder's path hashed. */
-static unsigned group(const queue_t *q, unsigned i, char view) {
-    char a[1024];
-    if (view == 'a') return album_of(q, i);
-    field(q, i, 0, a, sizeof a);
-    char *e = strrchr(a, '/');
-    if (e) *e = 0;
-    return fnv1a(2166136261u, a);
-}
-
-/* A view's covers: Songs ('s') a cover a song, in play order; Albums ('a') and Folders ('f') one a
- * group, where its first song in that order is. first gets each cover's song, key its group's,
- * *at the cover of the song playing; the count. */
+/* The queue in play order. idx[at] is the queue index of the song playing. */
 typedef struct {
     queue_t q;
     char *state;
-    unsigned pos, n, at, first[COVERS], key[COVERS];
+    unsigned at, idx[COVERS];
 } view_t;
-static unsigned view_read(view_t *w, char view) {
-    static unsigned idx[COVERS];
-    unsigned now = 0, k;
-    w->state = 0, w->q.text = 0, w->n = w->at = 0;
+static unsigned view_read(view_t *w) {
+    w->state = 0, w->q.text = 0, w->at = 0;
     for (int i = 0; i < 20 && !(w->state = slurp(R(STATE))) && has_cap("player"); ++i)
         nap(50); /* the app just started: Q2 Pod writes it on its next look */
-    k = w->state && queue_read(&w->q) ? order(w->state, w->q.n, idx, &now) : 0;
-    w->pos = k ? idx[now] : 0;
-    for (unsigned i = 0, j; i < k; ++i) {
-        unsigned g =
-            view == 's' ? fnv1a(2166136261u, w->q.rec[idx[i]]) : group(&w->q, idx[i], view);
-        for (j = 0; view != 's' && j < w->n && w->key[j] != g;) ++j;
-        if (view == 's' || j == w->n) j = w->n++, w->key[j] = g, w->first[j] = idx[i];
-        if (i == now) w->at = j;
-    }
-    return w->n;
+    return w->state && queue_read(&w->q) ? order(w->state, w->q.n, w->idx, &w->at) : 0;
 }
 static void view_free(view_t *w) { free(w->state), free(w->q.text); }
 
@@ -331,20 +306,13 @@ static void art_link(const char *uri, const char *ctx, unsigned key) {
     if (symlink(to, tmp) || rename(tmp, at)) unlink(tmp);
 }
 
-static void page_menu(rep_t *r) {
-    row(r, "list", "songs", "Songs", "", "", "");
-    row(r, "list", "albums", "Albums", "", "", "");
-    row(r, "list", "folders", "Folders", "", "", "");
-}
-
-/* A view's covers from cursor on. Each row's context names its song ("s <index> <its record's
- * hash>") or its group ("a <key>", "f <key>"), so a press finds it again in the queue as it is
- * then; a held Play/Pause asks what it can do, where Q2 Pod shows that as a menu (options). */
-static void page_covers(rep_t *r, char view, const char *cursor) {
+/* The menu's covers from cursor on. Keep the queue index and a hash of its record in the row
+ * so a press can check that the same song is still there. */
+static void page_covers(rep_t *r, const char *cursor) {
     static view_t w;
     static search_t search;
     search.n = 0;
-    unsigned k = view_read(&w, view), i = (unsigned)atoi(cursor);
+    unsigned k = view_read(&w), i = (unsigned)atoi(cursor);
     int at = has_cap("coverat"), menu = at && has_cap("options");
     if (!k) {
         row(r, "info", "", has_cap("player") ? "Nothing playing" : "Update Q2 Pod", "", "", "");
@@ -352,28 +320,12 @@ static void page_covers(rep_t *r, char view, const char *cursor) {
     }
     if (k && !i) art_clear();
     for (; i < k; ++i) {
-        char ctx[40], title[1024], artist[1024], album[1024], path[1024];
-        unsigned x = w.first[i];
+        char ctx[40], title[1024], artist[1024];
+        unsigned x = w.idx[i];
         field(&w.q, x, 1, title, sizeof title);
         field(&w.q, x, 2, artist, sizeof artist);
-        field(&w.q, x, 3, album, sizeof album);
-        const char *t = title;
-        if (view == 'a') {
-            t = *album ? album : "Unknown Album";
-            if (*field(&w.q, x, 4, path, sizeof path)) strcpy(artist, path); /* the album's */
-        }
-        if (view == 'f') {
-            char *e = strrchr(field(&w.q, x, 0, path, sizeof path), '/');
-            for (*(e ? e : path) = 0, t = path; strchr(t, '/');) t = strchr(t, '/') + 1;
-            if (!*t) t = "Unknown Folder";
-        }
-        if (view == 's')
-            snprintf(ctx, sizeof ctx, "s %u %08x", x, w.key[i]);
-        else
-            snprintf(ctx, sizeof ctx, "%c %08x", view, w.key[i]);
-        if (!row(r, "action", "jump", t, artist, ctx,
-                 menu && !(view == 's' && x == w.pos) ? "hold" : ""))
-            break;
+        snprintf(ctx, sizeof ctx, "s %u %08x", x, fnv1a(2166136261u, w.q.rec[x]));
+        if (!row(r, "action", "jump", title, artist, ctx, menu && i != w.at ? "hold" : "")) break;
         art_link("jump", ctx, cover_key(&w.q, x, &search));
     }
     if (k) snprintf(r->msg, sizeof r->msg, at ? "covers %u" : "covers", w.at);
@@ -406,76 +358,58 @@ static int ask_player(rep_t *r, const char *lines) {
         free(done), done = 0;
     }
     char *why = done ? strstr(done, ": ") : 0;
-    if (!done)
-        say(r, "The player didn't answer");
-    else if (why)
+    ok = done && !strcmp(done + sl, " ok\n");
+    if (why)
         say(r, why + 2), r->msg[strcspn(r->msg, "\n")] = 0;
+    else if (!ok)
+        say(r, "The player didn't answer");
     free(done);
-    return done && !why;
+    return ok;
 }
 /* Until the state's key is (same) or isn't (!same) v, a second at most: not any change, as sec
  * ticks. */
-static void wait_state(const char *key, const char *v, int same) {
+static int wait_state(const char *key, const char *v, int same) {
     char now[1024];
     for (int i = 0; i < 50; ++i, nap(20)) {
         char *s = slurp(R(STATE));
         int there = s && (!strcmp(value(s, key, now, sizeof now), v)) == same;
         free(s);
-        if (there) break;
+        if (there) return 1;
     }
+    return 0;
 }
 
-/* A row's press. Centre ("jump"): its song, or its group's first, the one playing for its own
- * group. Its held Play/Pause ("hold"): what it can do, as options, for Q2 Pod's hold menu; a pick
- * there is "next", its song, or its group's songs in their order, to play after the one playing,
- * or "drop", them out of the queue. Neither touches the song playing. */
+/* Only a successful jump asks for Now Playing. With older firmware the covers stay in front.
+ * The hold menu and its actions leave the song playing alone. */
 static void act(rep_t *r, const char *op, const char *ctx) {
     static view_t w;
-    char view = ctx[0], v[1024], lines[1024];
-    unsigned x = 0, key = 0, found = 0;
-    if (view != 's' && view != 'a' && view != 'f') view = 's';
-    unsigned k = view_read(&w, view);
-    if (view == 's' ? sscanf(ctx, "s %u %x", &x, &key) == 2 : sscanf(ctx + 1, " %x", &key) == 1)
-        for (unsigned i = 0; i < k && !found; ++i)
-            if (w.key[i] == key && (view != 's' || w.first[i] == x))
-                found = 1, x = i == w.at ? w.pos : w.first[i]; /* the playing one's group: it */
-    if (!found) {
+    char v[1024], line[48];
+    unsigned k = view_read(&w), x, key;
+    if (!k || sscanf(ctx, "s %u %x", &x, &key) != 2 || !in(w.idx, k, x) ||
+        fnv1a(2166136261u, w.q.rec[x]) != key) {
         say(r, "The queue has changed");
     } else if (!strcmp(op, "jump")) {
-        snprintf(lines, sizeof lines, "jump %u\n", x);
+        snprintf(line, sizeof line, "jump %u\n", x);
         snprintf(v, sizeof v, "%u", x);
-        if (ask_player(r, lines)) wait_state("pos", v, 1);
-    } else if (!strcmp(op, "hold")) {
-        /* only what applies, the one that takes away last; a group's say how many songs */
-        char t[48];
-        unsigned m = 0;
-        for (unsigned i = 0; i < w.q.n; ++i)
-            m += i != w.pos && (view == 's' ? i == x : group(&w.q, i, view) == key);
-        if (view != 's' || w.at + 1 >= k || w.first[w.at + 1] != x) {
-            snprintf(t, sizeof t, "Play %u Songs Next", m);
-            row(r, "action", "next", m > 1 ? t : "Play Next", "", ctx, "");
+        if (ask_player(r, line)) {
+            if (!wait_state("pos", v, 1))
+                say(r, "The player didn't switch songs");
+            else if (has_cap("playernow"))
+                say(r, "playernow");
         }
-        snprintf(t, sizeof t, "Remove %u Songs", m);
-        row(r, "action", "drop", m > 1 ? t : "Remove from Queue", "", ctx, "");
-        say(r, m ? "options" : "It's playing");
-        if (!m) r->n = r->count = 0;
+    } else if (x == w.idx[w.at]) {
+        say(r, "It's playing");
+    } else if (!strcmp(op, "hold")) {
+        if (w.at + 1 >= k || w.idx[w.at + 1] != x)
+            row(r, "action", "next", "Play Next", "", ctx, "");
+        row(r, "action", "drop", "Remove from Queue", "", ctx, "");
+        say(r, "options");
     } else {
-        int drop = op[0] == 'd';
-        unsigned did = 0, n = 0, ok = 1;
-        value(w.state, drop ? "queue" : "upnext", v, sizeof v);
-        /* from the end: an index stays right as the ones after it go, and each Play Next goes in
-         * before the last, so they play in their order; 16 lines a request */
-        for (unsigned i = w.q.n; ok && i-- > 0;)
-            if (i != w.pos && (view == 's' ? i == x : group(&w.q, i, view) == key)) {
-                n += (unsigned)snprintf(lines + n, sizeof lines - n, "%s %u\n",
-                                        drop ? "remove" : "playnext", i);
-                if (++did % 16 == 0) ok = ask_player(r, lines), n = 0;
-            }
-        if (ok && n) ok = ask_player(r, lines);
-        if (!did)
-            say(r, "It's playing");
-        else if (ok)
-            wait_state(drop ? "queue" : "upnext", v, 0);
+        int drop = !strcmp(op, "drop");
+        const char *changed = drop ? "queue" : "upnext";
+        value(w.state, changed, v, sizeof v);
+        snprintf(line, sizeof line, "%s %u\n", drop ? "remove" : "playnext", x);
+        if (ask_player(r, line)) wait_state(changed, v, 0);
     }
     view_free(&w);
 }
@@ -486,9 +420,7 @@ static void handle(char **a, int n, rep_t *r) {
     const char *op = n > 1 ? a[1] : "", *x = n > 2 ? a[2] : "";
     snprintf(r->status, sizeof r->status, "ok");
     if (!strcmp(op, "menu"))
-        page_menu(r);
-    else if (!strcmp(op, "songs") || !strcmp(op, "albums") || !strcmp(op, "folders"))
-        page_covers(r, op[0], x);
+        page_covers(r, x);
     else if (!strcmp(op, "jump") || !strcmp(op, "hold") || !strcmp(op, "next") ||
              !strcmp(op, "drop"))
         act(r, op, x);
