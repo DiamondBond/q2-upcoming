@@ -156,6 +156,61 @@ static void file_covers(void) {
     assert(strstr(ask("7\tmenu\n"), "\t47. Song.m4a\t\t"));
 }
 
+/* The state and queue arrive separately on launch and when changing lists. */
+static void queue_change(void) {
+    put(CAPS, "player covers coverat options playernow\n");
+    put(STATE, PLAYING "title=Live song\nartist=Sam\n");
+    assert(!unlink(R(QUEUE)));
+    const char *r = ask("23\tmenu\n");
+    assert(strstr(r, "\trefresh\t") && strstr(r, "\tLive song\tSam\t") &&
+           strstr(r, "Waiting for queue") && !strstr(r, "Nothing playing"));
+
+    put(QUEUE, "def\n/old/a\tOld A\n/old/b\tOld B\n/old/c\tOld C\n");
+    pid_t pid = fork();
+    if (!pid) {
+        nap(120);
+        put(QUEUE, QUEUE_TEXT);
+        _exit(0);
+    }
+    r = ask("23\tmenu\n");
+    ended(pid);
+    assert(rows(r) == 3 && strstr(r, "\tok\tcovers 1\t") && strstr(r, "\tTwo\tDaft Punk\t") &&
+           !strstr(r, "Old B"));
+}
+
+/* A library shuffle beyond the 5,000 exported records. Only the player knows this song.
+ * Keep the real indices of the available history and next songs, even across the gap. */
+static void large_queue(void) {
+    static char text[1 << 20];
+    int k = sprintf(text, "abc\n");
+    for (int i = 0; i < QUEUE_MAX; ++i)
+        k += sprintf(text + k, "/mnt/mmc/%d.flac\tSong %d\tAnn\tComp\t\t0\t0\t0\n", i, i);
+    strcpy(text + k, "more\t8000\n");
+    put(QUEUE, text);
+    put(STATE, "status=paused\npos=6123\ncount=8000\nqueue=abc\nshuffle=1\n"
+               "path=/mnt/mmc/now.flac\ntitle=Now\nartist=Gus\nalbum=Mix\n"
+               "played=6121,8\nupnext=6300,13,7\n");
+    const char *r = ask("24\tmenu\n");
+    assert(rows(r) == 4 && strstr(r, "\tok\tcovers 1\t"));
+    const char *a = strstr(r, "\tSong 8\tAnn\ts 8 "),
+               *b = strstr(r, "\tNow\tGus\ts 6123 00000abc\t\n");
+    const char *c = strstr(r, "\tSong 13\tAnn\ts 13 "), *d = strstr(r, "\tSong 7\tAnn\ts 7 ");
+    assert(a && b && c && d && a < b && b < c && c < d);
+    assert(!strcmp(link_of("s 6123 00000abc"), cover("Gus", "Mix")));
+    unlink(R(ASK));
+    assert(strstr(ask("24\tjump\ts 6123 00000abc\n"), "\tok\tplayernow\t") && access(R(ASK), F_OK));
+    char line[64];
+    snprintf(line, sizeof line, "24\thold\ts 13 %08x\n",
+             fnv1a(2166136261u, "/mnt/mmc/13.flac\tSong 13\tAnn\tComp\t\t0\t0\t0"));
+    assert(strstr(ask(line), "Play Next")); /* 6300 plays next, though 13 is the next cover */
+
+    put(STATE,
+        "status=playing\npos=5000\ncount=8000\nqueue=abc\ntitle=New\nartist=Gus\nalbum=Mix\n");
+    assert(strstr(ask("25\tjump\ts 6123 00000abc\n"), "queue has changed") && access(R(ASK), F_OK));
+    assert(strstr(ask("25\tmenu\n"), "\tok\tcovers 50\t50\n"));
+    assert(strstr(ask("25\tmenu\t50\n"), "\tNew\tGus\ts 5000 00000abc\t\n"));
+}
+
 int main(void) {
     assert(mkdtemp(root));
     setenv("UPCOMING_ROOT", root, 1);
@@ -403,6 +458,9 @@ int main(void) {
     snprintf(line, sizeof line, "22\thold\ts 2 %08x\n", three);
     r = ask(line);
     assert(rows(r) == 0 && strstr(r, "\tok\tIt's playing\t"));
+
+    queue_change();
+    large_queue();
 
     char cmd[128];
     snprintf(cmd, sizeof cmd, "rm -rf %s", root);

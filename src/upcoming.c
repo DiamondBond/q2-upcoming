@@ -34,7 +34,8 @@
 #define SHUFFLED 50 /* the order Q2 Pod gives under a shuffle (its upnext) */
 #define PLAYED 50   /* and what played before (its played), as many */
 #define QUEUE_MAX 5000
-#define FILE_MAX (4 << 20)
+/* Five text fields per queue row, with room for numbers, the hash and the final count. */
+#define FILE_MAX (QUEUE_MAX * (5 * 1024 + 64) + 64)
 #ifndef IDLE_S
 #define IDLE_S 300
 #endif
@@ -58,10 +59,18 @@ static void nap(int ms) {
 /* A file's text, NUL-ended, malloc'd; 0 when it can't be read. */
 static char *slurp(const char *path) {
     FILE *f = fopen(path, "rb");
-    char *b = f ? malloc(FILE_MAX + 1) : 0;
-    size_t n = b ? fread(b, 1, FILE_MAX, f) : 0;
-    if (f) fclose(f);
-    if (b) b[n] = 0;
+    if (!f) return 0;
+    struct stat st;
+    char *b = 0;
+    if (!fstat(fileno(f), &st) && st.st_size >= 0 && st.st_size <= FILE_MAX) {
+        size_t n = (size_t)st.st_size;
+        b = malloc(n + 1);
+        if (b && fread(b, 1, n, f) == n)
+            b[n] = 0;
+        else
+            free(b), b = 0;
+    }
+    fclose(f);
     return b;
 }
 
@@ -155,17 +164,20 @@ typedef struct {
 
 /* The queue's records, split in place: rec[i] is record i's line, its fields tab-separated. */
 typedef struct {
-    char *text;
+    char *state, *text;
     char *rec[QUEUE_MAX];
-    tags_t *extra[QUEUE_MAX];
+    tags_t *extra[QUEUE_MAX + 1]; /* one more for the playing song past the file's end */
     unsigned n, hash;
 } queue_t;
 
 static int queue_read(queue_t *q) {
     q->n = 0;
     if (!(q->text = slurp(R(QUEUE)))) return 0;
-    char *l = q->text, *e;
+    char *l = q->text, *e, hash[32];
     q->hash = (unsigned)strtoul(l, &e, 16);
+    if (e == l || *e != '\n' ||
+        (*value(q->state, "queue", hash, sizeof hash) && q->hash != (unsigned)strtoul(hash, 0, 16)))
+        return 0;
     for (l = strchr(l, '\n'); l && *++l && q->n < QUEUE_MAX; l = strchr(l, '\n')) {
         if (!strncmp(l, "more\t", 5)) break;
         q->rec[q->n++] = l;
@@ -174,14 +186,27 @@ static int queue_read(queue_t *q) {
         *strchrnul(q->rec[i], '\n') = 0;
         q->extra[i] = 0;
     }
+    q->extra[q->n] = 0;
     return 1;
 }
+
+/* Only the current song can be outside the exported rows. Its real queue index and the
+ * player's hash of all the songs identify it, even when the title or elapsed time changes. */
+static unsigned record_key(const queue_t *q, unsigned i) {
+    return i < q->n ? fnv1a(2166136261u, q->rec[i]) : q->hash;
+}
+
+static const char *const state_field[] = { "path",        "title", "artist",   "album",
+                                           "albumartist", "track", "cuestart", "cueend" };
+
 /* Field f (path, title, artist, album, album artist, track, CUE start and end) of record i. */
 static const char *field(const queue_t *q, unsigned i, int f, char *out, size_t room) {
+    if (i > q->n) i = q->n;
     if (f >= 1 && f <= 4 && q->extra[i] && *q->extra[i]->tag[f - 1]) {
         snprintf(out, room, "%s", q->extra[i]->tag[f - 1]);
         return out;
     }
+    if (i == q->n) return value(q->state, state_field[f], out, room);
     const char *s = q->rec[i];
     for (; f && s; --f) s = strchr(s, '\t') ? strchr(s, '\t') + 1 : 0;
     snprintf(out, room, "%.*s", s ? (int)strcspn(s, "\t") : 0, s ? s : "");
@@ -214,14 +239,13 @@ static void take_list(const char *s, unsigned *idx, unsigned *k, unsigned n, con
  * started part-way. Q2 Pod without the word coverat opens covers on their first row, so there the
  * order starts at the song. ponytail: Q2 Pod tells at most SHUFFLED of a shuffle's order either
  * way, and one song after under Now Playing's Shuffle button, which draws its next as it goes. */
-static unsigned order(const char *state, unsigned n, unsigned *idx, unsigned *now) {
+static unsigned order(const char *state, unsigned pos, unsigned n, unsigned *idx, unsigned *now) {
     static unsigned after[COVERS];
     char v[1024], sh[8];
-    unsigned pos = (unsigned)atoi(value(state, "pos", v, sizeof v)), a = 0, k = 0;
-    if (!*v || pos >= n) return 0;
+    unsigned a = 0, k = 0;
     int shuffled = atoi(value(state, "shuffle", sh, sizeof sh)) != 0;
     int own = !*value(state, "upnext", v, sizeof v);
-    take(after, &a, pos, n);
+    after[a++] = pos; /* Now Playing has this one even beyond the first 5,000 records. */
     if (!own)
         take_list(v, after, &a, n, &pos, 1);
     else
@@ -234,7 +258,7 @@ static unsigned order(const char *state, unsigned n, unsigned *idx, unsigned *no
         for (unsigned i = pos > PLAYED ? pos - PLAYED : 0; i < pos; ++i)
             if (!in(after, a, i)) take(idx, &k, i, n);
     *now = k;
-    for (unsigned i = 0; i < a; ++i) take(idx, &k, after[i], n);
+    for (unsigned i = 0; i < a && k < COVERS; ++i) idx[k++] = after[i];
     return k;
 }
 
@@ -258,16 +282,36 @@ static unsigned album_of(const queue_t *q, unsigned i) {
 /* The queue in play order. idx[at] is the queue index of the song playing. */
 typedef struct {
     queue_t q;
-    char *state;
     unsigned at, idx[COVERS];
+    int waiting;
 } view_t;
+static void view_free(view_t *w) { free(w->q.state), free(w->q.text); }
+
+/* Q2 Pod replaces these two files separately on launch and on a shuffle. Wait for a
+ * matching pair before showing the queue or acting on a row from it. */
 static unsigned view_read(view_t *w) {
-    w->state = 0, w->q.text = 0, w->at = 0;
-    for (int i = 0; i < 20 && !(w->state = slurp(R(STATE))) && has_cap("player"); ++i)
-        nap(50); /* the app just started: Q2 Pod writes it on its next look */
-    return w->state && queue_read(&w->q) ? order(w->state, w->q.n, w->idx, &w->at) : 0;
+    queue_t *q = &w->q;
+    char v[32];
+    w->at = w->waiting = 0;
+    for (int i = 0;; ++i) {
+        q->text = 0;
+        if ((q->state = slurp(R(STATE)))) {
+            int count = *value(q->state, "count", v, sizeof v) ? atoi(v) : -1;
+            if (!count && !strcmp(value(q->state, "status", v, sizeof v), "stopped")) return 0;
+            int pos = *value(q->state, "pos", v, sizeof v) ? atoi(v) : -1;
+            if (pos >= 0 && queue_read(q)) {
+                if (count < 0) count = (int)q->n;
+                if (pos < count && q->n == (unsigned)(count < QUEUE_MAX ? count : QUEUE_MAX))
+                    return order(q->state, (unsigned)pos, q->n, w->idx, &w->at);
+            }
+        }
+        if (i == 20 || !has_cap("player")) break;
+        view_free(w);
+        nap(50);
+    }
+    w->waiting = 1;
+    return 0;
 }
-static void view_free(view_t *w) { free(w->state), free(w->q.text); }
 
 /* A playlist can point to a file the library doesn't know. Read only the missing tags from
  * that file. A CUE track's tags belong to the sheet, not the whole recording. */
@@ -298,7 +342,6 @@ static void file_tags(tags_t *t) {
  * together, by the library's filename index even on a shuffle. Only the full path and CUE
  * range identify a song. A busy or missing library leaves the queue usable. */
 static void page_tags(view_t *w, unsigned first, unsigned count) {
-    static const char *const keys[] = { "title", "artist", "album", "albumartist" };
     static tags_t want[ROWS];
     queue_t *q = &w->q;
     unsigned n = 0;
@@ -315,14 +358,14 @@ static void page_tags(view_t *w, unsigned first, unsigned count) {
         const char *name = strrchr(t->path, '/') + 1;
         if (!strcmp(t->tag[0], name)) t->tag[0][0] = 0;
         /* The playing file may already have tags, even before the library has a row. */
-        if (j == w->at && !strcmp(t->path, value(w->state, "path", v, sizeof v)) &&
-            t->start == atoi(value(w->state, "cuestart", v, sizeof v)) &&
-            t->end == atoi(value(w->state, "cueend", v, sizeof v))) {
+        if (i < q->n && j == w->at && !strcmp(t->path, value(q->state, "path", v, sizeof v)) &&
+            t->start == atoi(value(q->state, "cuestart", v, sizeof v)) &&
+            t->end == atoi(value(q->state, "cueend", v, sizeof v))) {
             for (int f = 0; f < 4; ++f)
-                if (!*t->tag[f]) value(w->state, keys[f], t->tag[f], sizeof t->tag[f]);
+                if (!*t->tag[f]) value(q->state, state_field[f + 1], t->tag[f], sizeof t->tag[f]);
             if (!strcmp(t->tag[0], name)) t->tag[0][0] = 0;
         }
-        q->extra[i] = t;
+        q->extra[i < q->n ? i : q->n] = t;
         strcat(params, n++ ? ",?" : "?");
     }
     if (!n) return;
@@ -429,7 +472,17 @@ static void page_covers(rep_t *r, const char *cursor) {
     unsigned k = view_read(&w), i = (unsigned)atoi(cursor);
     int at = has_cap("coverat"), menu = at && has_cap("options");
     if (!k) {
-        row(r, "info", "", has_cap("player") ? "Nothing playing" : "Update Q2 Pod", "", "", "");
+        const char *msg = "Nothing playing";
+        if (!has_cap("player"))
+            msg = "Update Q2 Pod";
+        else if (w.waiting) {
+            char title[1024], artist[1024];
+            msg = w.q.state ? "Waiting for queue" : "Waiting for player";
+            if (*value(w.q.state, "title", title, sizeof title))
+                row(r, "info", "", title, value(w.q.state, "artist", artist, sizeof artist), "",
+                    "");
+        }
+        row(r, "info", "", msg, "", "", "");
         say(r, "refresh"); /* asked again every 2 s: covers once a song plays */
     }
     if (k && !i) art_clear();
@@ -439,7 +492,7 @@ static void page_covers(rep_t *r, const char *cursor) {
         unsigned x = w.idx[i];
         field(&w.q, x, 1, title, sizeof title);
         field(&w.q, x, 2, artist, sizeof artist);
-        snprintf(ctx, sizeof ctx, "s %u %08x", x, fnv1a(2166136261u, w.q.rec[x]));
+        snprintf(ctx, sizeof ctx, "s %u %08x", x, record_key(&w.q, x));
         if (!row(r, "action", "jump", title, artist, ctx, menu && i != w.at ? "hold" : "")) break;
         art_link("jump", ctx, cover_key(&w.q, x, &search));
     }
@@ -501,10 +554,10 @@ static void act(rep_t *r, const char *op, const char *ctx) {
     char v[1024], line[48];
     unsigned k = view_read(&w), x, key;
     if (!k || sscanf(ctx, "s %u %x", &x, &key) != 2 || !in(w.idx, k, x) ||
-        fnv1a(2166136261u, w.q.rec[x]) != key) {
+        record_key(&w.q, x) != key) {
         say(r, "The queue has changed");
     } else if (!strcmp(op, "jump")) {
-        value(w.state, "status", v, sizeof v);
+        value(w.q.state, "status", v, sizeof v);
         int ready = x == w.idx[w.at] && (!strcmp(v, "playing") || !strcmp(v, "paused"));
         if (!ready) {
             snprintf(line, sizeof line, "jump %u\n", x);
@@ -518,14 +571,16 @@ static void act(rep_t *r, const char *op, const char *ctx) {
     } else if (x == w.idx[w.at]) {
         say(r, "It's playing");
     } else if (!strcmp(op, "hold")) {
-        if (w.at + 1 >= k || w.idx[w.at + 1] != x)
-            row(r, "action", "next", "Play Next", "", ctx, "");
+        /* A shuffle's actual next song may be past the exported rows and have no cover. */
+        unsigned next = *value(w.q.state, "upnext", v, sizeof v) ? (unsigned)strtoul(v, 0, 10)
+                                                                 : w.idx[w.at] + 1;
+        if (x != next) row(r, "action", "next", "Play Next", "", ctx, "");
         row(r, "action", "drop", "Remove from Queue", "", ctx, "");
         say(r, "options");
     } else {
         int drop = !strcmp(op, "drop");
         const char *changed = drop ? "queue" : "upnext";
-        value(w.state, changed, v, sizeof v);
+        value(w.q.state, changed, v, sizeof v);
         snprintf(line, sizeof line, "%s %u\n", drop ? "remove" : "playnext", x);
         if (ask_player(r, line)) wait_state(changed, v, 0);
     }

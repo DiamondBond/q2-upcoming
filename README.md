@@ -14,6 +14,8 @@ Upcoming uses the theme’s Cover Flow and its cached album pictures. When a pla
 
 Upcoming shows up to 500 covers, including up to 50 earlier songs. With a shuffle from the Library or the hold menu, Q2 Pod supplies up to 50 songs each way. With the Shuffle button on Now Playing, the player draws one song ahead.
 
+Q2 Pod shares details for the first 5,000 queue entries and the current song. In a longer queue, Upcoming still opens on the current song and skips other entries whose details are unavailable. If the queue is still loading or changing, Upcoming shows the current title and artist when available and retries automatically.
+
 Upcoming needs Q2 Pod 2.0.0 or later. Earlier songs and the hold menu need 2.0.4. Opening Now Playing from a cover needs 2.0.7. On older versions, the covers stay on screen.
 
 ## Building
