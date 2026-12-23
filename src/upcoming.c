@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <poll.h>
 #include <signal.h>
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 #define DONE ASK ".done"
 #define ART "/tmp/q2-upcoming.art"
 #define CACHE "/mnt/mmc/.coverflow" /* Cover Flow's covers, <key>.jpg, 160 px */
+#define LIBRARY "/mnt/data/database.db"
 #define REPLY_MAX (64 << 10)        /* Q2SPOT/1's limits */
 #define REQ_MAX (8 << 10)
 #define ROWS 50     /* a reply's rows, as Q2 Pod reads them */
@@ -140,10 +142,18 @@ static void say(rep_t *r, const char *msg) { snprintf(r->msg, sizeof r->msg, "%s
 
 /* ---- The queue ---------------------------------------------------------------------------- */
 
+/* Missing tags for the page only. Keep rec[i] exactly as the player wrote it for act's check. */
+typedef struct {
+    char path[1024];
+    int start, end;
+    char tag[4][1024]; /* title, artist, album, album artist */
+} tags_t;
+
 /* The queue's records, split in place: rec[i] is record i's line, its fields tab-separated. */
 typedef struct {
     char *text;
     char *rec[QUEUE_MAX];
+    tags_t *extra[QUEUE_MAX];
     unsigned n, hash;
 } queue_t;
 
@@ -156,11 +166,18 @@ static int queue_read(queue_t *q) {
         if (!strncmp(l, "more\t", 5)) break;
         q->rec[q->n++] = l;
     }
-    for (unsigned i = 0; i < q->n; ++i) *strchrnul(q->rec[i], '\n') = 0;
+    for (unsigned i = 0; i < q->n; ++i) {
+        *strchrnul(q->rec[i], '\n') = 0;
+        q->extra[i] = 0;
+    }
     return 1;
 }
-/* Field f (0 path, 1 title, 2 artist, 3 album, 4 album artist) of record i, copied into out. */
+/* Field f (path, title, artist, album, album artist, track, CUE start and end) of record i. */
 static const char *field(const queue_t *q, unsigned i, int f, char *out, size_t room) {
+    if (f >= 1 && f <= 4 && q->extra[i] && *q->extra[i]->tag[f - 1]) {
+        snprintf(out, room, "%s", q->extra[i]->tag[f - 1]);
+        return out;
+    }
     const char *s = q->rec[i];
     for (; f && s; --f) s = strchr(s, '\t') ? strchr(s, '\t') + 1 : 0;
     snprintf(out, room, "%.*s", s ? (int)strcspn(s, "\t") : 0, s ? s : "");
@@ -248,6 +265,72 @@ static unsigned view_read(view_t *w) {
 }
 static void view_free(view_t *w) { free(w->state), free(w->q.text); }
 
+/* A playlist or folder can give the queue just file names. Look up this page's missing tags
+ * together, by the library's filename index even on a shuffle. Only the full path and CUE
+ * range identify a song. A busy or missing library leaves the queue usable. */
+static void page_tags(view_t *w, unsigned first, unsigned count) {
+    static const char *const keys[] = { "title", "artist", "album", "albumartist" };
+    static tags_t want[ROWS];
+    queue_t *q = &w->q;
+    unsigned n = 0;
+    char v[1024], params[2 * ROWS] = "";
+    for (unsigned j = first; j < count && j - first < ROWS; ++j) {
+        unsigned i = w->idx[j];
+        if (*field(q, i, 3, v, sizeof v) && *field(q, i, 2, v, sizeof v)) continue;
+        tags_t *t = &want[n];
+        field(q, i, 0, t->path, sizeof t->path);
+        if (strncmp(t->path, "/mnt/mmc/", 9)) continue;
+        t->start = atoi(field(q, i, 6, v, sizeof v));
+        t->end = atoi(field(q, i, 7, v, sizeof v));
+        for (int f = 0; f < 4; ++f) field(q, i, f + 1, t->tag[f], sizeof t->tag[f]);
+        const char *name = strrchr(t->path, '/') + 1;
+        if (!strcmp(t->tag[0], name)) t->tag[0][0] = 0;
+        /* The playing file may already have tags, even before the library has a row. */
+        if (j == w->at && !strcmp(t->path, value(w->state, "path", v, sizeof v)) &&
+            t->start == atoi(value(w->state, "cuestart", v, sizeof v)) &&
+            t->end == atoi(value(w->state, "cueend", v, sizeof v))) {
+            for (int f = 0; f < 4; ++f)
+                if (!*t->tag[f]) value(w->state, keys[f], t->tag[f], sizeof t->tag[f]);
+            if (!strcmp(t->tag[0], name)) t->tag[0][0] = 0;
+        }
+        q->extra[i] = t;
+        strcat(params, n++ ? ",?" : "?");
+    }
+    if (!n) return;
+    /* Have SQLite discard other folders' copies of common names such as 01.flac. */
+    char sql[256 + 4 * ROWS];
+    snprintf(sql, sizeof sql,
+             "select fileurl,ifnull(time,0)*1000,ifnull(time_end,0)*1000,"
+             "name,songer,album,albumsonger from songtable where filename in (%s) "
+             "and fileurl in (%s)",
+             params, params);
+    sqlite3 *db = 0;
+    sqlite3_stmt *st = 0;
+    if (sqlite3_open_v2(R(LIBRARY), &db, SQLITE_OPEN_READONLY, 0) ||
+        sqlite3_prepare_v2(db, sql, -1, &st, 0))
+        goto done;
+    for (unsigned j = 0; j < n; ++j) {
+        sqlite3_bind_text(st, j + 1, strrchr(want[j].path, '/') + 1, -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, n + j + 1, want[j].path, -1, SQLITE_STATIC);
+    }
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const char *path = (const char *)sqlite3_column_text(st, 0);
+        for (unsigned j = 0; path && j < n; ++j) {
+            if (strcmp(path, want[j].path) || sqlite3_column_int(st, 1) != want[j].start ||
+                sqlite3_column_int(st, 2) != want[j].end)
+                continue;
+            for (int f = 0; f < 4; ++f) {
+                const char *s = (const char *)sqlite3_column_text(st, 3 + f);
+                char *tag = want[j].tag[f];
+                if (s && !*tag) snprintf(tag, sizeof want[j].tag[f], "%s", s);
+            }
+        }
+    }
+done:
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+}
+
 /* The art folder emptied: the last list's covers go. */
 static void art_clear(void) {
     DIR *d = opendir(R(ART));
@@ -319,6 +402,7 @@ static void page_covers(rep_t *r, const char *cursor) {
         say(r, "refresh"); /* asked again every 2 s: covers once a song plays */
     }
     if (k && !i) art_clear();
+    page_tags(&w, i, k);
     for (; i < k; ++i) {
         char ctx[40], title[1024], artist[1024];
         unsigned x = w.idx[i];

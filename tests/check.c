@@ -82,6 +82,49 @@ static const char QUEUE_TEXT[] = "abc\n"
                                  "/mnt/mmc/Air/c.flac\tThree\tAir\tMoon Safari\t\t1\t0\t0\n";
 #define PLAYING "status=playing\npos=1\ncount=3\nqueue=abc\n"
 
+/* Shuffle a playlist whose queue has only file names. The player's tags are live for the
+ * current song, and only the library knows what comes next. */
+static void playlist_covers(void) {
+    const char *next = "/mnt/mmc/A/It's.flac\tIt's.flac\t\t\t\t0\t0\t0";
+    const char *now = "/mnt/mmc/B/2.m4a\t2.m4a\t\t\t\t0\t0\t0";
+    char queue[512], ctx[40], line[80];
+    snprintf(queue, sizeof queue,
+             "abc\n%s\n%s\n/mnt/mmc/B/show.flac\tshow.flac\t\t\t\t0\t30000\t60000\n", next, now);
+    put(QUEUE, queue);
+    put(STATE,
+        PLAYING "shuffle=1\nupnext=0,2\npath=/mnt/mmc/B/2.m4a\ntitle=Two\nartist=Gus\nalbum=Mix\n");
+    assert(!mkdir(R("/mnt/data"), 0755));
+    const char *r = ask("7\tmenu\n");
+    assert(strstr(r, "\tTwo\tGus\t") && strstr(r, "\tIt's.flac\t\t") && access(R(LIBRARY), F_OK));
+    snprintf(ctx, sizeof ctx, "s 1 %08x", fnv1a(2166136261u, now));
+    assert(!strcmp(link_of(ctx), cover("Gus", "Mix")));
+
+    sqlite3 *db;
+    assert(!sqlite3_open(R(LIBRARY), &db));
+    assert(!sqlite3_exec(
+        db,
+        "create table songtable(filename,fileurl,name,songer,album,albumsonger,time,time_end);"
+        "create index songtable_filename on songtable(filename);"
+        "insert into songtable values"
+        "('It''s.flac','/mnt/mmc/a/It''s.flac','Wrong','Bob','Comp','',0,0),"
+        "('It''s.flac','/mnt/mmc/A/It''s.flac','One','Eve feat. Al','Solo','Eve',0,0),"
+        "('show.flac','/mnt/mmc/B/show.flac','Wrong','Bob','Comp','',0,30),"
+        "('show.flac','/mnt/mmc/B/show.flac','Three','Ann','Comp',NULL,30,60)",
+        0, 0, 0));
+    assert(!sqlite3_close(db));
+    r = ask("7\tmenu\n");
+    assert(rows(r) == 3 && strstr(r, "\tok\tcovers 0\t") && !strstr(r, "Wrong"));
+    assert(strstr(r, "\tTwo\tGus\t") && strstr(r, "\tOne\tEve feat. Al\t") &&
+           strstr(r, "\tThree\tAnn\t"));
+    snprintf(ctx, sizeof ctx, "s 0 %08x", fnv1a(2166136261u, next));
+    assert(strstr(r, ctx) && !strcmp(link_of(ctx), cover("Eve", "Solo")));
+    snprintf(line, sizeof line, "7\thold\t%s\n", ctx);
+    assert(strstr(ask(line), "Remove from Queue")); /* the original queue record still matches */
+    assert(!unlink(R(LIBRARY)));
+    r = ask("7\tmenu\n");
+    assert(strstr(r, "\tIt's.flac\t\t") && !strstr(r, "\tOne\t"));
+}
+
 int main(void) {
     assert(mkdtemp(root));
     setenv("UPCOMING_ROOT", root, 1);
@@ -171,6 +214,8 @@ int main(void) {
     snprintf(ctx, sizeof ctx, "s 2 %08x",
              fnv1a(2166136261u, "/mnt/mmc/k/3.flac\t3\tHal\tMix\t\t1\t0\t0"));
     assert(!strcmp(link_of(ctx), cover("Hal", "Mix")));
+
+    playlist_covers();
 
     /* past a page: the cursor, and the next page from it */
     static char big[1 << 20];

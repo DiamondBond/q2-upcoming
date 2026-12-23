@@ -10,7 +10,7 @@ Install Upcoming from the App Store or unzip `upcoming.zip` at the card’s root
 - Press **Return** once to get back to the covers. Press it again to leave Upcoming.
 - Hold **Play/Pause** on another song to choose **Play Next** or **Remove from Queue**. Removing a song leaves its file on the card.
 
-Upcoming uses the theme’s Cover Flow and its cached album pictures. An album with no cached picture shows the placeholder. With an empty queue, Upcoming waits for a song to start.
+Upcoming uses the theme’s Cover Flow and its cached album pictures. When a playlist or folder gives Upcoming only file names, it looks up the songs in your Q2 library and uses Now Playing’s tags for the current song. An album with no cached picture shows the placeholder. With an empty queue, Upcoming waits for a song to start.
 
 Upcoming shows up to 500 covers, including up to 50 earlier songs. With a shuffle from the Library or the hold menu, Q2 Pod supplies up to 50 songs each way. With the Shuffle button on Now Playing, the player draws one song ahead.
 
@@ -18,6 +18,8 @@ Upcoming needs Q2 Pod 2.0.0 or later. Earlier songs and the hold menu need 2.0.4
 
 ## Building
 
-`make` builds `dist/upcoming.zip` with the Q2 sysroot at `~/.cache/q2/sysroot` (`make SYSROOT=...` for another place), the same as Q2 Pod's own card apps. `make check` runs the checks on this computer under ASan and UBSan.
+`make` builds `dist/upcoming.zip` with the Q2 sysroot at `~/.cache/q2/sysroot` and the player’s SQLite library. It uses `unsquashfs` to extract the library from a Q2 Pod build under `~/git/q2/q2-pod/dist/release-*/build/`. For other locations, use `make SYSROOT=... ROOTFS=path/to/rootfs.squashfs`.
+
+Install the SQLite development files for both builds. `make check` runs the host checks under ASan and UBSan without a Q2 sysroot or firmware image.
 
 The app reads `/tmp/q2-player` and `/tmp/q2-player.queue` and asks through `/tmp/q2-upcoming.player` (`player=1` in `q2app`), and answers its page over Q2SPOT/1 with `covers`, `options` and, when supported, `playernow`. See Q2 Pod's [docs/librespot.md](https://github.com/DiamondBond/q2-pod/blob/main/docs/librespot.md).
