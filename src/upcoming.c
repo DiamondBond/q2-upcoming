@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <taglib/tag_c.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,11 +39,12 @@
 
 /* A path, under UPCOMING_ROOT on a computer (the checks), as it is on the Q2 otherwise. */
 static const char *R(const char *path) {
-    static char buf[4][600];
+    static char buf[4][1200];
     static unsigned k;
     const char *root = getenv("UPCOMING_ROOT");
+    if (!root) return path;
     char *b = buf[k++ & 3];
-    snprintf(b, sizeof *buf, "%s%s", root ? root : "", path);
+    snprintf(b, sizeof *buf, "%s%s", root, path);
     return b;
 }
 
@@ -265,6 +267,31 @@ static unsigned view_read(view_t *w) {
 }
 static void view_free(view_t *w) { free(w->state), free(w->q.text); }
 
+/* A playlist can point to a file the library doesn't know. Read only the missing tags from
+ * that file. A CUE track's tags belong to the sheet, not the whole recording. */
+static void file_tags(tags_t *t) {
+    static const char *const keys[] = { "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST" };
+    if ((*t->tag[1] && *t->tag[2]) || t->start || t->end) return;
+    const char *card = R("/mnt/mmc/");
+    char *path = realpath(R(t->path), 0);
+    struct stat st;
+    TagLib_File *file = 0;
+    if (path && !strncmp(path, card, strlen(card)) && !stat(path, &st) && S_ISREG(st.st_mode))
+        file = taglib_file_new(path);
+    free(path);
+    if (!file) return;
+    if (taglib_file_is_valid(file)) {
+        const char *name = strrchr(t->path, '/') + 1;
+        for (int f = 0; f < 4; ++f) {
+            if (*t->tag[f] && (f || strcmp(t->tag[f], name))) continue;
+            char **values = taglib_property_get(file, keys[f]);
+            if (values && *values) snprintf(t->tag[f], sizeof t->tag[f], "%s", *values);
+            if (values) taglib_property_free(values);
+        }
+    }
+    taglib_file_free(file);
+}
+
 /* A playlist or folder can give the queue just file names. Look up this page's missing tags
  * together, by the library's filename index even on a shuffle. Only the full path and CUE
  * range identify a song. A busy or missing library leaves the queue usable. */
@@ -329,6 +356,7 @@ static void page_tags(view_t *w, unsigned first, unsigned count) {
 done:
     sqlite3_finalize(st);
     sqlite3_close(db);
+    for (unsigned j = 0; j < n; ++j) file_tags(&want[j]);
 }
 
 /* The art folder emptied: the last list's covers go. */

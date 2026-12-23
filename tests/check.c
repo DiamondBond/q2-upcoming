@@ -125,6 +125,36 @@ static void playlist_covers(void) {
     assert(strstr(r, "\tIt's.flac\t\t") && !strstr(r, "\tOne\t"));
 }
 
+/* No library match for the next song. Its file has tags, including the album artist under
+ * which Cover Flow has the picture. Keep the playlist's own title and CUE tracks apart. */
+static void file_covers(void) {
+    const char *path = "/mnt/mmc/47. Song.m4a";
+    const char *next = "/mnt/mmc/47. Song.m4a\t47. Song.m4a\t\t\t\t0\t0\t0";
+    char cmd[512], queue[512], ctx[40], line[80];
+    snprintf(cmd, sizeof cmd,
+             "ffmpeg -nostdin -v error -f lavfi -i anullsrc -t 0.1 -c:a aac "
+             "-metadata title='Song' -metadata artist='Eve feat. Al' -metadata album='Solo' "
+             "-metadata album_artist='Eve' '%s'",
+             R(path));
+    assert(!system(cmd));
+    snprintf(queue, sizeof queue,
+             "abc\n%s\n/mnt/mmc/2.m4a\t2.m4a\t\t\t\t0\t0\t0\n"
+             "%s\tMy title\t\t\t\t0\t0\t0\n%s\tTrack 2\t\t\t\t0\t30000\t60000\n",
+             next, path, path);
+    put(QUEUE, queue);
+    put(STATE, "status=playing\npos=1\ncount=4\nqueue=abc\nshuffle=1\nupnext=0,2,3\n"
+               "path=/mnt/mmc/2.m4a\ntitle=Two\nartist=Gus\nalbum=Mix\n");
+    const char *r = ask("7\tmenu\n");
+    assert(rows(r) == 4 && strstr(r, "\tTwo\tGus\t") && strstr(r, "\tSong\tEve feat. Al\t"));
+    assert(strstr(r, "\tMy title\tEve feat. Al\t") && strstr(r, "\tTrack 2\t\t"));
+    snprintf(ctx, sizeof ctx, "s 0 %08x", fnv1a(2166136261u, next));
+    assert(strstr(r, ctx) && !strcmp(link_of(ctx), cover("Eve", "Solo")));
+    snprintf(line, sizeof line, "7\thold\t%s\n", ctx);
+    assert(strstr(ask(line), "Remove from Queue"));
+    assert(!unlink(R(path)));
+    assert(strstr(ask("7\tmenu\n"), "\t47. Song.m4a\t\t"));
+}
+
 int main(void) {
     assert(mkdtemp(root));
     setenv("UPCOMING_ROOT", root, 1);
@@ -216,6 +246,7 @@ int main(void) {
     assert(!strcmp(link_of(ctx), cover("Hal", "Mix")));
 
     playlist_covers();
+    file_covers();
 
     /* past a page: the cursor, and the next page from it */
     static char big[1 << 20];
