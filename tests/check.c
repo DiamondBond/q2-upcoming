@@ -201,28 +201,40 @@ int main(void) {
     put(QUEUE, QUEUE_TEXT);
     put(STATE, PLAYING "shuffle=0\nupnext=\n");
     unlink(R(ASK));
-    r = ask("10\tjump\ts 2 00000000\n");
+    r = ask("10\tjump\ts 1 00000000\n");
     assert(strstr(r, "\tok\tThe queue has changed\t") && access(R(ASK), F_OK));
 
-    /* Centre still sends jump on the current song. A source's nowplaying word alone leaves
-     * the covers in front, with no message for older firmware to toast. */
-    put(CAPS, "art covers player pages coverat options source nowplaying\n");
+    /* The current song opens Now Playing without a player command, even when shuffle puts
+     * queue index 1 on cover 0 or the song has been paused since the covers opened. */
+    put(CAPS, "art covers player pages coverat options source nowplaying playernow\n");
+    put(STATE, PLAYING "sec=73\nshuffle=1\nupnext=2,0\nplayed=\n");
+    assert(strstr(ask("11\tmenu\n"), "\tok\tcovers 0\t"));
     unsigned one = fnv1a(2166136261u, "/mnt/mmc/DP/a.flac\tOne\tDaft Punk\tDiscovery\t\t1\t0\t0");
     unsigned two = fnv1a(2166136261u, "/mnt/mmc/DP/b.flac\tTwo\tDaft Punk\tDiscovery\t\t2\t0\t0");
     unsigned three = fnv1a(2166136261u, "/mnt/mmc/Air/c.flac\tThree\tAir\tMoon Safari\t\t1\t0\t0");
     char line[64];
     snprintf(line, sizeof line, "11\tjump\ts 1 %08x\n", two);
+    r = ask(line);
+    assert(!strcmp(r, "Q2SPOT/1\n11\tok\tplayernow\t\n") && access(R(ASK), F_OK));
+    put(STATE, "status=paused\npos=1\nsec=73\nqueue=abc\n");
+    r = ask(line);
+    assert(!strcmp(r, "Q2SPOT/1\n11\tok\tplayernow\t\n") && access(R(ASK), F_OK));
+
+    /* A source's nowplaying word alone leaves the covers in front without restarting. */
+    put(CAPS, "art covers player pages coverat options source nowplaying\n");
+    put(STATE, PLAYING);
+    r = ask(line);
+    assert(!strcmp(r, "Q2SPOT/1\n11\tok\t\t\n") && access(R(ASK), F_OK));
+
+    /* A stopped song still needs starting, even at the current queue position. */
+    put(CAPS, "art covers player pages coverat options source nowplaying playernow\n");
+    put(STATE, "status=stopped\npos=1\nqueue=abc\n");
     pid_t pid = player("jump 1\n", " ok\n", PLAYING);
     r = ask(line);
     ended(pid);
-    assert(!strcmp(r, "Q2SPOT/1\n11\tok\t\t\n"));
-
-    /* Only a successful pick with the new position visible opens Now Playing. */
-    put(CAPS, "art covers player pages coverat options source nowplaying playernow\n");
-    pid = player("jump 1\n", " ok\n", PLAYING);
-    r = ask(line);
-    ended(pid);
     assert(!strcmp(r, "Q2SPOT/1\n11\tok\tplayernow\t\n"));
+
+    /* A different song opens Now Playing only once the new position is visible. */
     pid = player("jump 2\n", " ok\n", "status=playing\npos=2\nqueue=abc\n");
     snprintf(line, sizeof line, "12\tjump\ts 2 %08x\n", three);
     r = ask(line);

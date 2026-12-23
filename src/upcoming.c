@@ -379,8 +379,8 @@ static int wait_state(const char *key, const char *v, int same) {
     return 0;
 }
 
-/* Only a successful jump asks for Now Playing. With older firmware the covers stay in front.
- * The hold menu and its actions leave the song playing alone. */
+/* A jump to the current song can restart it. Open Now Playing directly if it's playing or
+ * paused. With older firmware the covers stay in front. */
 static void act(rep_t *r, const char *op, const char *ctx) {
     static view_t w;
     char v[1024], line[48];
@@ -389,14 +389,17 @@ static void act(rep_t *r, const char *op, const char *ctx) {
         fnv1a(2166136261u, w.q.rec[x]) != key) {
         say(r, "The queue has changed");
     } else if (!strcmp(op, "jump")) {
-        snprintf(line, sizeof line, "jump %u\n", x);
-        snprintf(v, sizeof v, "%u", x);
-        if (ask_player(r, line)) {
-            if (!wait_state("pos", v, 1))
-                say(r, "The player didn't switch songs");
-            else if (has_cap("playernow"))
-                say(r, "playernow");
+        value(w.state, "status", v, sizeof v);
+        int ready = x == w.idx[w.at] && (!strcmp(v, "playing") || !strcmp(v, "paused"));
+        if (!ready) {
+            snprintf(line, sizeof line, "jump %u\n", x);
+            snprintf(v, sizeof v, "%u", x);
+            if (ask_player(r, line)) {
+                ready = wait_state("pos", v, 1);
+                if (!ready) say(r, "The player didn't switch songs");
+            }
         }
+        if (ready && has_cap("playernow")) say(r, "playernow");
     } else if (x == w.idx[w.at]) {
         say(r, "It's playing");
     } else if (!strcmp(op, "hold")) {

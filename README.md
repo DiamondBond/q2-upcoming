@@ -6,7 +6,7 @@ Install Upcoming from the App Store or unzip `upcoming.zip` at the card’s root
 
 ## Using it
 
-- Press **Centre** or tap the centre cover to play that song and open **Now Playing**. The usual playback controls work there.
+- Press **Centre** or tap the centre cover to open **Now Playing**. The current song keeps playing from where it is or stays paused. Choosing a different song starts it.
 - Press **Return** once to get back to the covers. Press it again to leave Upcoming.
 - Hold **Play/Pause** on another song to choose **Play Next** or **Remove from Queue**. Removing a song leaves its file on the card.
 
@@ -14,7 +14,7 @@ Upcoming uses the theme’s Cover Flow and its cached album pictures. An album w
 
 Upcoming shows up to 500 covers, including up to 50 earlier songs. With a shuffle from the Library or the hold menu, Q2 Pod supplies up to 50 songs each way. With the Shuffle button on Now Playing, the player draws one song ahead.
 
-Upcoming needs Q2 Pod 2.0.0 or later. Earlier songs and the hold menu need 2.0.4. Opening Now Playing from a cover needs 2.0.7. On older versions, choosing a cover plays the song and keeps the covers on screen.
+Upcoming needs Q2 Pod 2.0.0 or later. Earlier songs and the hold menu need 2.0.4. Opening Now Playing from a cover needs 2.0.7. On older versions, the covers stay on screen.
 
 ## Building
 
