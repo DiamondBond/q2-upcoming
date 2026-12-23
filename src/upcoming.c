@@ -35,7 +35,9 @@
 #define PLAYED 50   /* and what played before (its played), as many */
 #define QUEUE_MAX 5000
 #define FILE_MAX (4 << 20)
+#ifndef IDLE_S
 #define IDLE_S 300
+#endif
 
 /* A path, under UPCOMING_ROOT on a computer (the checks), as it is on the Q2 otherwise. */
 static const char *R(const char *path) {
@@ -359,7 +361,8 @@ done:
     for (unsigned j = 0; j < n; ++j) file_tags(&want[j]);
 }
 
-/* The art folder emptied: the last list's covers go. */
+/* Only the next list replaces these links. Q2 Pod can still read them on Return from
+ * Now Playing after the server has gone idle and exited. */
 static void art_clear(void) {
     DIR *d = opendir(R(ART));
     char p[700];
@@ -623,8 +626,6 @@ static int serve(void) {
     }
     close(s);
     unlink(addr.sun_path);
-    art_clear();
-    rmdir(R(ART));
     return 0;
 }
 

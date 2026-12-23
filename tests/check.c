@@ -1,6 +1,7 @@
 /* The host checks (make check), under ASan and UBSan: the app's own source with a card and a /tmp
  * of its own under UPCOMING_ROOT, and a child answering for Q2 Pod's player. The two hashes'
  * expected values come from q2-pod's own hash_bytes and tags_key (patch/coverflow.c). */
+#define IDLE_S 0 /* one poll before the idle exit */
 #define main app_main
 #include "../src/upcoming.c"
 #undef main
@@ -206,9 +207,12 @@ int main(void) {
     snprintf(d, sizeof d, "%s", R(CACHE)), mkdir(d, 0755);
     static const struct {
         const char *artist, *album, *text;
-    } files[] = {
-        { "Ann", "Comp", "x" }, { "Bob", "Comp", "" }, { "Eve", "Solo", "x" }, { "Gus", "Mix", "x" }
-    };
+    } files[] = { { "Ann", "Comp", "x" },
+                  { "Bob", "Comp", "" },
+                  { "Eve", "Solo", "x" },
+                  { "Gus", "Mix", "x" },
+                  { "Daft Punk", "Discovery", "x" },
+                  { "Air", "Moon Safari", "x" } };
     for (unsigned i = 0; i < sizeof files / sizeof *files; ++i) {
         FILE *f = fopen(cover(files[i].artist, files[i].album), "wb");
         assert(f && fputs(files[i].text, f) >= 0 && !fclose(f));
@@ -292,6 +296,18 @@ int main(void) {
     snprintf(line, sizeof line, "11\tjump\ts 1 %08x\n", two);
     r = ask(line);
     assert(!strcmp(r, "Q2SPOT/1\n11\tok\tplayernow\t\n") && access(R(ASK), F_OK));
+
+    /* Q2 Pod reloads the covers under Now Playing. Return can come after the idle exit,
+     * with no new menu request to restore either the centre cover or its neighbour. */
+    assert(rows(ask("11\tmenu\n")) == 3);
+    assert(!serve() && access(R(SOCK), F_OK));
+    snprintf(ctx, sizeof ctx, "s 1 %08x", two);
+    assert(!strcmp(link_of(ctx), cover("Daft Punk", "Discovery")) && !access(link_of(ctx), R_OK));
+    snprintf(ctx, sizeof ctx, "s 2 %08x", three);
+    assert(!strcmp(link_of(ctx), cover("Air", "Moon Safari")) && !access(link_of(ctx), R_OK));
+    put(STATE, PLAYING "shuffle=1\nupnext=0\n");
+    assert(rows(ask("11\tmenu\n")) == 2 && !*link_of(ctx));
+
     put(STATE, "status=paused\npos=1\nsec=73\nqueue=abc\n");
     r = ask(line);
     assert(!strcmp(r, "Q2SPOT/1\n11\tok\tplayernow\t\n") && access(R(ASK), F_OK));
