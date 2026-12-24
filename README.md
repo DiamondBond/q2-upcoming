@@ -10,7 +10,7 @@ Install Upcoming from the App Store or unzip `upcoming.zip` at the card’s root
 - Press **Return** once to get back to the covers. Press it again to leave Upcoming.
 - Hold **Play/Pause** on another song to choose **Play Next** or **Remove from Queue**. Removing a song leaves its file on the card.
 
-Upcoming uses the theme’s Cover Flow and its cached album pictures. When a playlist or folder gives Upcoming only file names, it checks Now Playing and the Q2 library for song details. If the artist or album is still missing, Upcoming reads tags from the music file on the card. An album with no cached picture shows the placeholder. With an empty queue, Upcoming waits for a song to start.
+Upcoming uses the theme’s Cover Flow. Each cover is the JPEG or PNG picture embedded in the song’s file. A song without one shows its album’s cached picture. The first time a queue opens, covers farther from the current song can show the album’s picture until their own is ready. When a playlist or folder gives Upcoming only file names, it checks Now Playing and the Q2 library for song details. If the artist or album is still missing, Upcoming reads tags from the music file on the card. With neither picture, the cover is the placeholder. With an empty queue, Upcoming waits for a song to start.
 
 Upcoming shows up to 500 covers, including up to 50 earlier songs. With a shuffle from the Library or the hold menu, Q2 Pod supplies up to 50 songs each way. With the Shuffle button on Now Playing, the player draws one song ahead.
 

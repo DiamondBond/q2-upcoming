@@ -1,10 +1,11 @@
 /* Upcoming for the Shanling Q2, a Q2 Pod card app (README.md): the queue as Cover Flow, one
  * cover per song in play order. The menu itself is a Q2SPOT/1 "covers" level. The queue and the
  * order come from Q2 Pod's player files (q2app's player=1): /tmp/q2-player and
- * /tmp/q2-player.queue. Each cover is linked from Cover Flow's cache on the card. Centre plays a
- * song and opens Now Playing over the covers; a held Play/Pause offers Play Next and Remove from
- * Queue. */
+ * /tmp/q2-player.queue. Each cover is the song's own picture, or without one is linked from Cover
+ * Flow's cache on the card. Centre plays a song and opens Now Playing over the covers; a held
+ * Play/Pause offers Play Next and Remove from Queue. */
 #include <dirent.h>
+#include <errno.h>
 #include <poll.h>
 #include <signal.h>
 #include <sqlite3.h>
@@ -14,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <taglib/tag_c.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,8 +28,9 @@
 #define DONE ASK ".done"
 #define ART "/tmp/q2-upcoming.art"
 #define CACHE "/mnt/mmc/.coverflow" /* Cover Flow's covers, <key>.jpg, 160 px */
+#define OWN "/tmp/q2-upcoming.own"  /* and the songs' own, as small, kept until a restart */
 #define LIBRARY "/mnt/data/database.db"
-#define REPLY_MAX (64 << 10)        /* Q2SPOT/1's limits */
+#define REPLY_MAX (64 << 10) /* Q2SPOT/1's limits */
 #define REQ_MAX (8 << 10)
 #define ROWS 50     /* a reply's rows, as Q2 Pod reads them */
 #define COVERS 500  /* and the pages it fetches for covers: ten */
@@ -313,18 +316,24 @@ static unsigned view_read(view_t *w) {
     return 0;
 }
 
-/* A playlist can point to a file the library doesn't know. Read only the missing tags from
- * that file. A CUE track's tags belong to the sheet, not the whole recording. */
-static void file_tags(tags_t *t) {
-    static const char *const keys[] = { "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST" };
-    if ((*t->tag[1] && *t->tag[2]) || t->start || t->end) return;
+/* A song on the card, for its tags; 0 for anything else. */
+static TagLib_File *song_open(const char *song) {
     const char *card = R("/mnt/mmc/");
-    char *path = realpath(R(t->path), 0);
+    char *path = realpath(R(song), 0);
     struct stat st;
     TagLib_File *file = 0;
     if (path && !strncmp(path, card, strlen(card)) && !stat(path, &st) && S_ISREG(st.st_mode))
         file = taglib_file_new(path);
     free(path);
+    return file;
+}
+
+/* A playlist can point to a file the library doesn't know. Read only the missing tags from
+ * that file. A CUE track's tags belong to the sheet, not the whole recording. */
+static void file_tags(tags_t *t) {
+    static const char *const keys[] = { "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST" };
+    if ((*t->tag[1] && *t->tag[2]) || t->start || t->end) return;
+    TagLib_File *file = song_open(t->path);
     if (!file) return;
     if (taglib_file_is_valid(file)) {
         const char *name = strrchr(t->path, '/') + 1;
@@ -404,15 +413,16 @@ done:
     for (unsigned j = 0; j < n; ++j) file_tags(&want[j]);
 }
 
-/* Only the next list replaces these links. Q2 Pod can still read them on Return from
- * Now Playing after the server has gone idle and exited. */
-static void art_clear(void) {
-    DIR *d = opendir(R(ART));
+/* dir there, and emptied if it has more than most files. */
+static void dir_clear(const char *dir, int most) {
+    DIR *d = opendir(R(dir));
     char p[700];
-    for (struct dirent *e; d && (e = readdir(d));)
-        if (e->d_name[0] != '.') snprintf(p, sizeof p, "%s/%s", R(ART), e->d_name), unlink(p);
+    for (struct dirent *e; d && (e = readdir(d));) most -= e->d_name[0] != '.';
+    if (d) rewinddir(d);
+    for (struct dirent *e; d && most < 0 && (e = readdir(d));)
+        if (e->d_name[0] != '.') snprintf(p, sizeof p, "%s/%s", R(dir), e->d_name), unlink(p);
     if (d) closedir(d);
-    mkdir(R(ART), 0755);
+    mkdir(R(dir), 0755);
 }
 /* Whether Cover Flow has key's picture: an empty file is its mark for an album without. */
 static int cached(unsigned key) {
@@ -451,16 +461,108 @@ static unsigned cover_key(const queue_t *q, unsigned i, search_t *search) {
     return own;
 }
 
-/* The row's cover: a link, named as Q2 Pod looks for it, to key's in Cover Flow's cache. An album
- * Cover Flow hasn't drawn yet has none there, and shows the placeholder. */
-static void art_link(const char *uri, const char *ctx, unsigned key) {
+/* A row's cover: a link, named as Q2 Pod looks for it, to key's file in dir. An album Cover Flow
+ * hasn't drawn yet has none there, and shows the placeholder. */
+static void art_link(unsigned name, const char *dir, unsigned key) {
     char to[600], at[600], tmp[620];
-    snprintf(to, sizeof to, "%s/%08x.jpg", R(CACHE), key);
-    snprintf(at, sizeof at, "%s/%08x.jpg", R(ART),
-             fnv1a(fnv1a(fnv1a(2166136261u, uri), "\t"), ctx));
+    snprintf(to, sizeof to, "%s/%08x.jpg", R(dir), key);
+    snprintf(at, sizeof at, "%s/%08x.jpg", R(ART), name);
     snprintf(tmp, sizeof tmp, "%s.tmp", at);
     unlink(tmp);
     if (symlink(to, tmp) || rename(tmp, at)) unlink(tmp);
+}
+
+/* The picture file from, of ffmpeg's type, drawn as to at Cover Flow's size by the Q2's ffmpeg. */
+static int shrink(const char *type, const char *from, const char *to) {
+    int st = -1;
+    pid_t pid = fork();
+    if (!pid) {
+        execl("/usr/bin/ffmpeg", "ffmpeg", "-nostdin", "-v", "quiet", "-y", "-threads", "1", "-f",
+              type, "-i", from, "-frames:v", "1", "-vf",
+              "scale=160:160:force_original_aspect_ratio=decrease", "-q:v", "3", "-c:v", "mjpeg",
+              "-f", "image2pipe", to, (char *)0);
+        _exit(127);
+    }
+    while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return !st;
+}
+
+/* song's own picture made as OWN's key file: an empty one when it has none that can be drawn.
+ * Songs with the same picture share one, so an album's is drawn once. ponytail: JPEG and PNG
+ * only, and a file whose picture changes shows the old one until a restart. */
+static void own_make(const char *song, unsigned key) {
+    char at[600], raw[600], tmp[600], pic[600];
+    snprintf(at, sizeof at, "%s/%08x.jpg", R(OWN), key);
+    snprintf(raw, sizeof raw, "%s/raw", R(OWN));
+    snprintf(tmp, sizeof tmp, "%s/tmp", R(OWN));
+    TagLib_File *file = song_open(song);
+    if (!file) return;
+    FILE *f = fopen(at, "wb");
+    if (f) fclose(f);
+    TagLib_Complex_Property_Attribute ***props = taglib_complex_property_get(file, "PICTURE");
+    TagLib_Complex_Property_Picture_Data p = { 0 };
+    if (props) taglib_picture_from_complex_property(props, &p);
+    const char *type = !p.data || p.size < 4            ? 0
+                       : !memcmp(p.data, "\xff\xd8", 2) ? "jpeg_pipe"
+                       : !memcmp(p.data, "\x89PNG", 4)  ? "png_pipe"
+                                                        : 0;
+    if (type) {
+        unsigned h = 2166136261u;
+        for (unsigned i = 0; i < p.size; ++i) h = (h ^ (unsigned char)p.data[i]) * 16777619u;
+        snprintf(pic, sizeof pic, "%s/p%08x.jpg", R(OWN), h);
+        if (access(pic, F_OK) && (f = fopen(raw, "wb"))) {
+            int ok = fwrite(p.data, 1, p.size, f) == p.size;
+            if (!fclose(f) && ok && shrink(type, raw, tmp)) rename(tmp, pic);
+            unlink(raw), unlink(tmp);
+        }
+        if (!link(pic, tmp)) rename(tmp, at);
+    }
+    if (props) taglib_complex_property_free(props);
+    taglib_file_free(file);
+}
+
+/* The covers on show whose song's own picture isn't known yet, by row, and the row playing. */
+static struct {
+    char *song;
+    unsigned name;
+} todo[COVERS];
+static unsigned todo_at;
+
+/* Record x's cover as row i's: the song's own picture when it's made. Until then, or with none,
+ * its album's from Cover Flow. */
+static void row_cover(const queue_t *q, unsigned x, unsigned i, const char *ctx, search_t *search) {
+    char song[1024], p[600];
+    struct stat st;
+    unsigned name = fnv1a(fnv1a(fnv1a(2166136261u, "jump"), "\t"), ctx);
+    unsigned key = fnv1a(2166136261u, field(q, x, 0, song, sizeof song));
+    snprintf(p, sizeof p, "%s/%08x.jpg", R(OWN), key);
+    int known = !stat(p, &st);
+    if (known && st.st_size) {
+        art_link(name, OWN, key);
+        return;
+    }
+    art_link(name, CACHE, cover_key(q, x, search));
+    if (known || strncmp(song, "/mnt/mmc/", 9)) return;
+    free(todo[i].song); /* the page asked for again */
+    todo[i].song = strdup(song), todo[i].name = name;
+}
+
+/* The song nearest the one playing, within so many rows, given its own picture. 0: none left. */
+static int own_next(unsigned within) {
+    for (unsigned d = 0; d <= within && d < COVERS; ++d)
+        for (int side = 0; side < 2; ++side) {
+            unsigned i = side ? todo_at - d : todo_at + d;
+            if (i >= COVERS || !todo[i].song) continue;
+            char p[600];
+            struct stat st;
+            unsigned key = fnv1a(2166136261u, todo[i].song);
+            snprintf(p, sizeof p, "%s/%08x.jpg", R(OWN), key);
+            if (stat(p, &st)) own_make(todo[i].song, key);
+            if (!stat(p, &st) && st.st_size) art_link(todo[i].name, OWN, key);
+            free(todo[i].song), todo[i].song = 0;
+            return 1;
+        }
+    return 0;
 }
 
 /* The menu's covers from cursor on. Keep the queue index and a hash of its record in the row
@@ -485,7 +587,13 @@ static void page_covers(rep_t *r, const char *cursor) {
         row(r, "info", "", msg, "", "", "");
         say(r, "refresh"); /* asked again every 2 s: covers once a song plays */
     }
-    if (k && !i) art_clear();
+    if (k && !i) {
+        /* Only the next list replaces these links. Q2 Pod can still read them on Return from
+         * Now Playing after the server has gone idle and exited. */
+        dir_clear(ART, 0);
+        dir_clear(OWN, 2 * COVERS);
+        for (unsigned j = 0; j < COVERS; ++j) free(todo[j].song), todo[j].song = 0;
+    }
     page_tags(&w, i, k);
     for (; i < k; ++i) {
         char ctx[40], title[1024], artist[1024];
@@ -494,7 +602,16 @@ static void page_covers(rep_t *r, const char *cursor) {
         field(&w.q, x, 2, artist, sizeof artist);
         snprintf(ctx, sizeof ctx, "s %u %08x", x, record_key(&w.q, x));
         if (!row(r, "action", "jump", title, artist, ctx, menu && i != w.at ? "hold" : "")) break;
-        art_link("jump", ctx, cover_key(&w.q, x, &search));
+        row_cover(&w.q, x, i, ctx, &search);
+    }
+    todo_at = w.at;
+    /* Cover Flow loads three covers either side as it opens. Have those right, in 2 s at most:
+     * serve makes the rest. */
+    if (k && i == k) {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        for (time_t end = t.tv_sec + 2; t.tv_sec < end && own_next(3);)
+            clock_gettime(CLOCK_MONOTONIC, &t);
     }
     if (k) snprintf(r->msg, sizeof r->msg, at ? "covers %u" : "covers", w.at);
     if (k && i < k) snprintf(r->cursor, sizeof r->cursor, "%u", i);
@@ -673,7 +790,8 @@ static int serve(void) {
     time_t last = t.tv_sec;
     while (!quit && t.tv_sec - last <= IDLE_S) { /* idle, it ends: Q2 Pod starts it again */
         struct pollfd p = { s, POLLIN, 0 };
-        if (poll(&p, 1, 1000) > 0) {
+        int more = own_next(COVERS);
+        if (poll(&p, 1, more ? 0 : 1000) > 0) {
             int fd = accept(s, 0, 0);
             if (fd >= 0) serve_one(fd), last = t.tv_sec;
         }

@@ -156,6 +156,49 @@ static void file_covers(void) {
     assert(strstr(ask("7\tmenu\n"), "\t47. Song.m4a\t\t"));
 }
 
+/* One album whose songs have pictures of their own: each cover is its song's, the same picture
+ * drawn once, and a song without one has the album's. A far row's is made between requests. */
+static void own_covers(void) {
+    static const char *const pic[] = { "red -c:v mjpeg", "blue -c:v png", "red -c:v mjpeg", 0,
+                                       "lime -c:v png" };
+    char cmd[1024], queue[1024] = "abc\n", ctx[5][40], own[5][600];
+    struct stat st[5];
+    for (int i = 0; i < 5; ++i) {
+        char rec[80], *to = queue + strlen(queue);
+        snprintf(rec, sizeof rec, "/mnt/mmc/own%d.flac\t%d\tEve\tSolo\t\t%d\t0\t0", i, i, i);
+        sprintf(to, "%s\n", rec);
+        snprintf(ctx[i], sizeof ctx[i], "s %d %08x", i, fnv1a(2166136261u, rec));
+        snprintf(own[i], sizeof own[i], "%s/mnt/mmc/own%d.flac", root, i);
+        snprintf(cmd, sizeof cmd,
+                 "ffmpeg -nostdin -v error -f lavfi -i anullsrc %s%s -t 0.1 -c:a flac %s '%s'",
+                 pic[i] ? "-f lavfi -i color=s=400x300:c=" : "", pic[i] ? pic[i] : "",
+                 pic[i] ? "-frames:v 1 -disposition:v attached_pic" : "", own[i]);
+        assert(!system(cmd));
+        snprintf(own[i], sizeof own[i], "%s/%08x.jpg", R(OWN),
+                 fnv1a(2166136261u, strrchr(own[i], '/') - 8));
+    }
+    put(QUEUE, queue);
+    put(STATE, "status=playing\npos=0\ncount=5\nqueue=abc\nshuffle=0\nupnext=\n");
+    assert(rows(ask("8\tmenu\n")) == 5);
+    while (own_next(3)) {} /* a slow computer's 2 s ran out */
+    assert(!strcmp(link_of(ctx[4]), cover("Eve", "Solo")));
+    while (own_next(COVERS)) {}
+    for (int again = 0; again < 2; ++again) { /* and at once in the next list */
+        for (int i = 0; i < 5; ++i) {
+            assert(!strcmp(link_of(ctx[i]), pic[i] ? own[i] : cover("Eve", "Solo")));
+            assert(!stat(own[i], &st[i]) && !st[i].st_size == !pic[i]);
+        }
+        assert(rows(ask("8\tmenu\n")) == 5);
+        assert(!own_next(COVERS));
+    }
+    assert(st[0].st_ino == st[2].st_ino && st[0].st_ino != st[1].st_ino);
+    snprintf(cmd, sizeof cmd,
+             "ffprobe -v error -show_entries stream=width,height -of csv '%s' | "
+             "grep -q '160,120'",
+             own[1]);
+    assert(!system(cmd));
+}
+
 /* The state and queue arrive separately on launch and when changing lists. */
 static void queue_change(void) {
     put(CAPS, "player covers coverat options playernow\n");
@@ -306,6 +349,7 @@ int main(void) {
 
     playlist_covers();
     file_covers();
+    own_covers();
 
     /* past a page: the cursor, and the next page from it */
     static char big[1 << 20];
